@@ -134,6 +134,12 @@ class FingerprintService
         }
     }
 
+    /** A positive, authorized CONNECT alone; never reads or writes the clock. */
+    public function checkConnection(Device $device): void
+    {
+        $this->control($device, static fn (FingerprintControlClient $client) => null);
+    }
+
     public function readClockDrift(Device $device): int
     {
         return $this->control($device, fn (FingerprintControlClient $client): int => $this->clockDrift($client));
@@ -143,6 +149,7 @@ class FingerprintService
     {
         return $this->control($device, function (FingerprintControlClient $client) use ($deadline): array {
             $before = $this->clockDrift($client); // Also verifies the protocol is ready before writing.
+            $client->prepareWrite();
             if ($deadline && now()->gte($deadline)) {
                 throw new RuntimeException('Batas tunggu terlampaui sebelum penulisan jam; tidak ada perubahan waktu.');
             }

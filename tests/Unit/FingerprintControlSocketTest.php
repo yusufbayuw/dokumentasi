@@ -48,8 +48,12 @@ class FingerprintControlSocketTest extends TestCase
                         exit(11);
                     }
                     $header = unpack('vcommand/vchecksum/vsession/vreply', substr($request, 0, 8));
-                    $reply = $header['reply'];
-                    $session = 1234;
+                    // Optional reply offset or explicit seed models alternate firmware.
+                    $reply = $step[4] ?? $header['reply'];
+                    if ($reply === 'next') {
+                        $reply = ($header['reply'] + 1) % Util::USHRT_MAX;
+                    }
+                    $session = $step[5] ?? 1234;
                     $packet = pack('vvvv', $ack, 0, $session, $reply).$response;
                     if (@socket_sendto($server, $packet, strlen($packet), 0, $peer, $peerPort) !== strlen($packet)) {
                         exit(12);
@@ -81,6 +85,7 @@ class FingerprintControlSocketTest extends TestCase
         $this->withFixture([
             [Util::CMD_CONNECT, '', Util::CMD_ACK_OK, ''],
             [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $oldPayload],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $oldPayload],
             [Util::CMD_SET_TIME, $newPayload, Util::CMD_ACK_OK, ''],
             [Util::CMD_GET_TIME, '', Util::CMD_ACK_OK, $newPayload],
             [Util::CMD_EXIT, '', Util::CMD_ACK_OK, ''],
@@ -97,6 +102,8 @@ class FingerprintControlSocketTest extends TestCase
     {
         $this->withFixture([
             [Util::CMD_CONNECT, '', Util::CMD_ACK_OK, ''],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, pack('V', FingerprintControlClient::encodeClock(new DateTimeImmutable('2026-12-04 03:00:00+07:00')))],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, pack('V', FingerprintControlClient::encodeClock(new DateTimeImmutable('2026-12-04 03:00:00+07:00')))],
             [Util::CMD_RESTART, "\0\0", Util::CMD_ACK_ERROR, ''],
         ], function (FingerprintControlClient $client): void {
             $client->connect();
@@ -121,6 +128,113 @@ class FingerprintControlSocketTest extends TestCase
                 $this->fail('Truncated clock must fail closed.');
             } catch (RuntimeException $e) {
                 $this->assertStringContainsString('Panjang respons', $e->getMessage());
+            }
+        });
+    }
+
+    public function test_connect_accepts_firmware_reply_seed_without_requiring_clock(): void
+    {
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_OK, '', 17],
+            [Util::CMD_EXIT, '', Util::CMD_ACK_OK, ''],
+        ], function (FingerprintControlClient $client): void {
+            $client->connect();
+            $client->close();
+        });
+    }
+
+    public function test_successor_reply_mode_is_confirmed_before_writing_and_readback(): void
+    {
+        $old = new DateTimeImmutable('2026-12-04 03:00:00+07:00');
+        $new = new DateTimeImmutable('2026-12-04 03:00:12+07:00');
+        $oldPayload = pack('V', FingerprintControlClient::encodeClock($old));
+        $newPayload = pack('V', FingerprintControlClient::encodeClock($new));
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_OK, '', 13],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $oldPayload, 'next'],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $oldPayload, 'next'],
+            [Util::CMD_SET_TIME, $newPayload, Util::CMD_ACK_OK, '', 'next'],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_OK, $newPayload, 'next'],
+            [Util::CMD_EXIT, '', Util::CMD_ACK_OK, '', 'next'],
+        ], function (FingerprintControlClient $client) use ($old, $new): void {
+            $client->connect();
+            $this->assertSame($old->getTimestamp(), $client->readTime()->getTimestamp());
+            $client->writeTime($new);
+            $this->assertSame($new->getTimestamp(), $client->readTime()->getTimestamp());
+            $client->close();
+        });
+    }
+
+    public function test_unauthorized_connect_does_not_establish_session_or_send_write(): void
+    {
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_UNAUTH, '', 9],
+        ], function (FingerprintControlClient $client): void {
+            try {
+                $client->connect();
+                $this->fail('Unauthorized device must not establish a session.');
+            } catch (\App\Support\FingerprintProtocolException $e) {
+                $this->assertSame('CONNECT', $e->phase);
+                $this->assertSame('unauthorized', $e->reason);
+                $this->assertStringContainsString('ACK=2005', $e->getMessage());
+            }
+        });
+    }
+
+    public function test_inconsistent_reply_convention_blocks_reboot_before_any_write(): void
+    {
+        $payload = pack('V', FingerprintControlClient::encodeClock(new DateTimeImmutable('2026-12-04 03:00:00+07:00')));
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_OK, '', 17],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $payload, 'next'],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $payload],
+        ], function (FingerprintControlClient $client): void {
+            $client->connect();
+            try {
+                $client->restart();
+                $this->fail('An inconsistent read-only reply convention must block reboot.');
+            } catch (\App\Support\FingerprintProtocolException $e) {
+                $this->assertSame('GET_TIME', $e->phase);
+                $this->assertStringContainsString('Reply ID', $e->getMessage());
+            }
+        });
+    }
+
+    public function test_wrong_session_blocks_clock_read(): void
+    {
+        $payload = pack('V', FingerprintControlClient::encodeClock(new DateTimeImmutable('2026-12-04 03:00:00+07:00')));
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_OK, '', 17],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $payload, 'next', 4444],
+        ], function (FingerprintControlClient $client): void {
+            $client->connect();
+            try {
+                $client->readTime();
+                $this->fail('Unexpected session must be rejected.');
+            } catch (\App\Support\FingerprintProtocolException $e) {
+                $this->assertSame('rejected', $e->reason);
+                $this->assertStringContainsString('Session ID', $e->getMessage());
+            }
+        });
+    }
+
+    public function test_alternate_reply_mode_does_not_accept_negative_write_ack(): void
+    {
+        $date = new DateTimeImmutable('2026-12-04 03:00:00+07:00');
+        $payload = pack('V', FingerprintControlClient::encodeClock($date));
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_OK, '', 17],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $payload, 'next'],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $payload, 'next'],
+            [Util::CMD_SET_TIME, $payload, Util::CMD_ACK_ERROR, '', 'next'],
+        ], function (FingerprintControlClient $client) use ($date): void {
+            $client->connect();
+            try {
+                $client->writeTime($date);
+                $this->fail('Negative set-time ACK must fail closed.');
+            } catch (\App\Support\FingerprintProtocolException $e) {
+                $this->assertSame('SET_TIME', $e->phase);
+                $this->assertStringContainsString('ACK=2001', $e->getMessage());
             }
         });
     }

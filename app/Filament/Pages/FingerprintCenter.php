@@ -55,13 +55,22 @@ class FingerprintCenter extends FingerprintBasePage implements HasTable
                 Tables\Columns\TextColumn::make('protocol_status')->label('Respons UDP')->badge()
                     ->state(fn (Device $record) => FingerprintHealth::status($record->fingerprintSnapshot, $freshness))
                     ->formatStateUsing(fn (string $state) => match ($state) {
-                        'online' => 'Online', 'offline' => 'Tidak merespons', 'stale' => 'Data lama', default => 'Belum diperiksa',
+                        'online' => 'Terhubung', 'offline' => 'Tidak merespons', 'stale' => 'Data lama',
+                        'unauthorized' => 'Autentikasi ditolak', 'incompatible' => 'Respons tidak kompatibel',
+                        'error' => 'Kesalahan lokal', default => 'Perlu diperiksa ulang',
                     })->color(fn (string $state) => match ($state) {
-                        'online' => 'success', 'offline' => 'danger', 'stale' => 'warning', default => 'gray',
-                    }),
+                        'online' => 'success', 'offline', 'error' => 'danger', 'stale', 'unauthorized', 'incompatible' => 'warning', default => 'gray',
+                    })->tooltip(fn (Device $record) => $record->fingerprintSnapshot?->protocol_message),
+                Tables\Columns\TextColumn::make('clock_status')->label('Kesiapan jam')->badge()
+                    ->state(fn (Device $record) => FingerprintHealth::clockStatus($record->fingerprintSnapshot, $freshness))
+                    ->formatStateUsing(fn (string $state) => match ($state) {
+                        'ready' => 'Siap', 'failed' => 'Gagal dibaca/ditulis', 'stale' => 'Data lama', default => 'Belum diperiksa',
+                    })->color(fn (string $state) => match ($state) {'ready' => 'success', 'failed' => 'danger', 'stale' => 'warning', default => 'gray'})
+                    ->tooltip(fn (Device $record) => $record->fingerprintSnapshot?->clock_error),
                 Tables\Columns\TextColumn::make('fingerprintSnapshot.protocol_checked_at')->label('Cek terakhir')->dateTime('d/m H:i:s')->placeholder('—'),
                 Tables\Columns\TextColumn::make('fingerprintSnapshot.time_drift_seconds')->label('Time Drift (s)')->placeholder('—')
-                    ->color(fn ($state) => abs((int) $state) > $settings['tolerance'] ? 'warning' : 'gray')->sortable(),
+                    ->color(fn ($state) => abs((int) $state) > $settings['tolerance'] ? 'warning' : 'gray')->sortable()
+                    ->tooltip('Pengukuran berhasil terakhir; lihat Kesiapan jam dan Waktu diukur untuk status terkini.'),
                 Tables\Columns\TextColumn::make('fingerprintSnapshot.clock_checked_at')->label('Waktu diukur')->dateTime('d/m H:i')->placeholder('—')->toggleable(),
                 Tables\Columns\TextColumn::make('fingerprintSnapshot.users_synced_at')->label('Sync Users')->dateTime('d/m H:i')->placeholder('—')->toggleable(),
                 Tables\Columns\TextColumn::make('fingerprintSnapshot.attendance_synced_at')->label('Pull Attendance')->dateTime('d/m H:i')->placeholder('—')->toggleable(),

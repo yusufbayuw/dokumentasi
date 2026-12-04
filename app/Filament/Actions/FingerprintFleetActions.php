@@ -22,7 +22,7 @@ final class FingerprintFleetActions
         'users' => ['syncUsersAllFingerprint', 'heroicon-o-users', 'gray', 'Baca daftar pengguna mesin ke database tanpa menulis atau menghapus pengguna.'],
         'attendance' => ['pullAttendanceAllFingerprint', 'heroicon-o-arrow-down-tray', 'gray', 'Tarik log absensi ke database tanpa menghapus data pada mesin.'],
         'drift' => ['checkTimeDriftAllFingerprint', 'heroicon-o-clock', 'info', 'Periksa selisih waktu mesin dengan server tanpa mengubah jam mesin.'],
-        'connection' => ['checkConnectionAllFingerprint', 'heroicon-o-signal', 'info', 'Periksa respons layanan fingerprint melalui UDP, bukan hanya ICMP ping.'],
+        'connection' => ['checkConnectionAllFingerprint', 'heroicon-o-signal', 'info', 'Periksa sesi UDP yang diotorisasi; tidak membaca atau mengubah jam. Gunakan Check Time Drift untuk menguji kesiapan jam.'],
     ];
 
     public static function group(): ActionGroup

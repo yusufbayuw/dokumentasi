@@ -23,7 +23,8 @@ class FingerprintTimeDriftChart extends ChartWidget
         abort_unless(static::canView(), 403);
         $freshness = FingerprintHealth::freshnessMinutes(FingerprintFleetService::settings());
         $devices = FingerprintFleetService::devices()->with('fingerprintSnapshot')->get()
-            ->filter(fn ($d) => $d->fingerprintSnapshot?->clock_checked_at?->gte(now()->subMinutes($freshness))
+            ->filter(fn ($d) => FingerprintHealth::clockStatus($d->fingerprintSnapshot, $freshness) === 'ready'
+                && $d->fingerprintSnapshot?->clock_checked_at?->gte(now()->subMinutes($freshness))
                 && $d->fingerprintSnapshot->time_drift_seconds !== null)
             ->sortByDesc(fn ($d) => abs($d->fingerprintSnapshot->time_drift_seconds))->take(20)->values();
         return [

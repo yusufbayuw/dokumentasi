@@ -11,6 +11,7 @@ class FingerprintDeviceSnapshot extends Model
     protected $casts = [
         'protocol_ok' => 'boolean', 'protocol_checked_at' => 'datetime',
         'clock_checked_at' => 'datetime', 'time_drift_seconds' => 'integer',
+        'clock_ready' => 'boolean', 'clock_probe_at' => 'datetime',
         'information_synced_at' => 'datetime', 'users_synced_at' => 'datetime',
         'attendance_synced_at' => 'datetime',
     ];
