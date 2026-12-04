@@ -164,6 +164,11 @@ final class AaaLocalPolicy
             return null;
         }
         $scale = [''=>1,'k'=>1000,'m'=>1000000,'g'=>1000000000];
-        return [(int)$m[1]*$scale[strtolower($m[2])],(int)$m[3]*$scale[strtolower($m[4])]];
+        $up = $scale[strtolower($m[2])];
+        $down = $scale[strtolower($m[4])];
+        if ((int)$m[1]>intdiv(PHP_INT_MAX,$up) || (int)$m[3]>intdiv(PHP_INT_MAX,$down)) {
+            return null;
+        }
+        return [(int)$m[1]*$up,(int)$m[3]*$down];
     }
 }
