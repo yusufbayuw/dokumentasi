@@ -3,6 +3,8 @@
 namespace Tests\Unit;
 
 use App\Support\FingerprintControlClient;
+use App\Support\FingerprintCommKey;
+use App\Support\FingerprintProtocolException;
 use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
 use Rats\Zkteco\Lib\Helper\Util;
@@ -15,7 +17,7 @@ class FingerprintControlSocketTest extends TestCase
      * The child checks the actual wire command, payload, session and sequence.
      * It never accesses a physical device or a configured device address.
      */
-    private function withFixture(array $steps, callable $test): void
+    private function withFixture(array $steps, callable $test, ?string $key = null): void
     {
         if (! extension_loaded('sockets') || ! function_exists('pcntl_fork')) {
             $this->markTestSkipped('UDP loopback fixture requires sockets and pcntl.');
@@ -65,7 +67,7 @@ class FingerprintControlSocketTest extends TestCase
             }
         }
         socket_close($server);
-        $client = new FingerprintControlClient('127.0.0.1', $port);
+        $client = new FingerprintControlClient('127.0.0.1', $port, $key);
         try {
             $test($client);
         } finally {
@@ -237,5 +239,115 @@ class FingerprintControlSocketTest extends TestCase
                 $this->assertStringContainsString('ACK=2001', $e->getMessage());
             }
         });
+    }
+
+    public function test_authorized_challenge_uses_one_auth_and_preserves_session_for_control(): void
+    {
+        $time = new DateTimeImmutable('2026-12-04 03:00:00+07:00');
+        $payload = pack('V', FingerprintControlClient::encodeClock($time));
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_UNAUTH, '', 0],
+            [FingerprintCommKey::CMD_AUTH, hex2bin('4136327d'), Util::CMD_ACK_OK, ''],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $payload],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $payload],
+            [Util::CMD_SET_TIME, $payload, Util::CMD_ACK_OK, ''],
+            [Util::CMD_GET_TIME, '', Util::CMD_ACK_DATA, $payload],
+            [Util::CMD_EXIT, '', Util::CMD_ACK_OK, ''],
+        ], function (FingerprintControlClient $client) use ($time): void {
+            $client->connect();
+            $this->assertSame($time->getTimestamp(), $client->readTime()->getTimestamp());
+            $client->writeTime($time);
+            $this->assertSame($time->getTimestamp(), $client->readTime()->getTimestamp());
+            $client->close();
+        }, '1234');
+    }
+
+    public function test_configured_key_is_not_sent_without_challenge(): void
+    {
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_OK, ''],
+            [Util::CMD_EXIT, '', Util::CMD_ACK_OK, ''],
+        ], function (FingerprintControlClient $client): void {
+            $client->connect();
+            $client->close();
+        }, '1234');
+    }
+
+    public function test_invalid_key_does_not_retry_or_open_reader(): void
+    {
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_UNAUTH, '', 0],
+            [FingerprintCommKey::CMD_AUTH, hex2bin('4136327d'), Util::CMD_ACK_UNAUTH, ''],
+        ], function (FingerprintControlClient $client): void {
+            try {
+                $client->connect();
+                $this->fail('Wrong key must be rejected.');
+            } catch (FingerprintProtocolException $e) {
+                $this->assertSame('AUTH', $e->phase);
+                $this->assertSame('unauthorized', $e->reason);
+                $this->assertStringContainsString('ACK=2005', $e->getMessage());
+            }
+            try {
+                $client->vendorReader();
+                $this->fail('Rejected session must not attach bulk reader.');
+            } catch (FingerprintProtocolException $e) {
+                $this->assertSame('unauthorized', $e->reason);
+            }
+        }, '1234');
+    }
+
+    public function test_auth_ack_from_wrong_session_is_rejected(): void
+    {
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_UNAUTH, '', 0],
+            [FingerprintCommKey::CMD_AUTH, hex2bin('4136327d'), Util::CMD_ACK_OK, '', 'next', 4444],
+        ], function (FingerprintControlClient $client): void {
+            try {
+                $client->connect();
+                $this->fail('AUTH ACK must match the challenge session.');
+            } catch (FingerprintProtocolException $e) {
+                $this->assertSame('AUTH', $e->phase);
+                $this->assertSame('rejected', $e->reason);
+                $this->assertStringContainsString('Session ID', $e->getMessage());
+            }
+        }, '1234');
+    }
+
+    public function test_vendor_reads_share_authorized_socket_session_and_port(): void
+    {
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_UNAUTH, '', 0],
+            [FingerprintCommKey::CMD_AUTH, hex2bin('4136327d'), Util::CMD_ACK_OK, ''],
+            [Util::CMD_VERSION, '', Util::CMD_ACK_OK, 'fixture firmware'],
+            [Util::CMD_USER_TEMP_RRQ, chr(Util::FCT_USER), Util::CMD_ACK_OK, ''],
+            [Util::CMD_ATT_LOG_RRQ, '', Util::CMD_ACK_OK, ''],
+            [Util::CMD_EXIT, '', Util::CMD_ACK_OK, ''],
+        ], function (FingerprintControlClient $client): void {
+            $client->connect();
+            $reader = $client->vendorReader();
+            $this->assertSame('fixture firmware', $reader->version());
+            $this->assertSame([], $reader->getUser());
+            $this->assertSame([], $reader->getAttendance());
+            $this->assertTrue($reader->disconnect());
+            $client->close(false);
+        }, '1234');
+    }
+
+    public function test_vendor_reader_rejects_negative_data_ack_instead_of_empty_success(): void
+    {
+        $this->withFixture([
+            [Util::CMD_CONNECT, '', Util::CMD_ACK_UNAUTH, '', 0],
+            [FingerprintCommKey::CMD_AUTH, hex2bin('4136327d'), Util::CMD_ACK_OK, ''],
+            [Util::CMD_USER_TEMP_RRQ, chr(Util::FCT_USER), Util::CMD_ACK_UNAUTH, ''],
+        ], function (FingerprintControlClient $client): void {
+            $client->connect();
+            try {
+                $client->vendorReader()->getUser();
+                $this->fail('A negative data reply must not become an empty result.');
+            } catch (FingerprintProtocolException $e) {
+                $this->assertSame('READ', $e->phase);
+                $this->assertSame('unauthorized', $e->reason);
+            }
+        }, '1234');
     }
 }

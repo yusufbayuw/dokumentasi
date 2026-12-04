@@ -103,6 +103,11 @@ class Device extends Model
         return $this->hasMany(DeviceCredential::class, 'device_id', 'id');
     }
 
+    public function fingerprintConnectionProfile(): HasOne
+    {
+        return $this->hasOne(FingerprintConnectionProfile::class);
+    }
+
     public function fingerprintSnapshot(): HasOne
     {
         return $this->hasOne(FingerprintDeviceSnapshot::class);

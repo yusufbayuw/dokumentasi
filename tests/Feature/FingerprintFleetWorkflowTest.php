@@ -48,6 +48,7 @@ class FingerprintFleetWorkflowTest extends TestCase
         (require database_path('migrations/2026_10_13_000000_create_fingerprint_management_tables.php'))->up();
         (require database_path('migrations/2026_12_04_000001_create_fingerprint_fleet_tables.php'))->up();
         (require database_path('migrations/2026_12_04_000003_add_fingerprint_protocol_diagnostics.php'))->up();
+        (require database_path('migrations/2026_12_04_000004_create_fingerprint_connection_profiles.php'))->up();
         DB::table('type_devices')->insert(['id' => 1, 'nama' => 'Finger Print']);
         DB::table('ip_addresses')->insert(['id' => 1, 'nama' => '192.0.2.5']);
         DB::table('devices')->insert(['id' => 1, 'nama' => 'Synthetic fingerprint', 'type_device_id' => 1, 'ip_address_id' => 1, 'auto_reboot_enabled' => true]);
@@ -368,5 +369,62 @@ class FingerprintFleetWorkflowTest extends TestCase
         (new ProcessFingerprintFleetItem($item->id))->handle($service);
         $this->assertSame(1, DB::table('fingerprint_fleet_runs')->count());
         $this->assertSame(1, DB::table('jobs')->count());
+    }
+
+    private function profileAdmin(bool $allowed = true): \App\Models\User
+    {
+        $admin = Mockery::mock(\App\Models\User::class)->makePartial();
+        $admin->forceFill(['id' => 7, 'is_active' => true]);
+        $admin->shouldReceive('hasRole')->with('super_admin')->andReturn($allowed);
+        return $admin;
+    }
+
+    public function test_profile_is_encrypted_and_form_never_returns_secret(): void
+    {
+        $device = Device::findOrFail(1);
+        $settings = app(\App\Services\FingerprintConnectionSettings::class);
+        $admin = $this->profileAdmin();
+        $settings->save($device, $admin, ['port' => 4380, 'new_comm_key' => '123456']);
+        $row = DB::table('fingerprint_connection_profiles')->where('device_id', 1)->first();
+        // Query builder returns the actual ciphertext, not the decrypted cast.
+        $this->assertNotNull($row->comm_key);
+        $this->assertNotSame('123456', $row->comm_key);
+        $profile = \App\Models\FingerprintConnectionProfile::query()->findOrFail(1);
+        $this->assertSame('123456', $profile->comm_key);
+        $this->assertArrayNotHasKey('comm_key', $profile->toArray());
+        $this->assertSame(['port' => 4380, 'new_comm_key' => null, 'clear_comm_key' => false], $settings->formData($device, $admin));
+        $revision = $profile->revision;
+        $settings->save($device, $admin, ['port' => 4380, 'new_comm_key' => '']);
+        $this->assertSame($revision, $profile->fresh()->revision);
+        $this->assertSame('123456', $profile->fresh()->comm_key);
+        $settings->save($device, $admin, ['port' => 4380, 'new_comm_key' => '0']);
+        $this->assertSame('0', $profile->fresh()->comm_key);
+        $settings->save($device, $admin, ['port' => 4380, 'clear_comm_key' => true]);
+        $this->assertNull($profile->fresh()->comm_key);
+    }
+
+    public function test_non_admin_cannot_set_profile(): void
+    {
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        app(\App\Services\FingerprintConnectionSettings::class)->save(Device::findOrFail(1), $this->profileAdmin(false), ['port' => 4370, 'new_comm_key' => '1234']);
+    }
+
+    public function test_queued_operation_cannot_follow_changed_key_or_port(): void
+    {
+        $settings = app(\App\Services\FingerprintConnectionSettings::class);
+        $admin = $this->profileAdmin();
+        $device = Device::findOrFail(1);
+        $settings->save($device, $admin, ['port' => 4380, 'new_comm_key' => '1234']);
+        $item = $this->startProbe('connection');
+        $profile = \App\Models\FingerprintConnectionProfile::query()->findOrFail(1);
+        $this->assertSame(4380, (int) $item->target_port);
+        $this->assertSame($profile->revision, $item->target_config_revision);
+        $this->assertStringNotContainsString('comm_key', DB::table('jobs')->value('payload'));
+        $settings->save($device, $admin, ['port' => 4380, 'new_comm_key' => '5678']);
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldNotReceive('checkConnection');
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $this->assertSame('failed', $this->item($item->id)->status);
+        $this->assertStringContainsString('kredensial berubah', $this->item($item->id)->message);
     }
 }

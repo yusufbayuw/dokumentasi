@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\Device;
+use App\Models\FingerprintConnectionProfile;
 use App\Models\User;
 use RuntimeException;
 
@@ -22,6 +23,25 @@ final class FingerprintDevice
         return self::isSupported($device)
             && $user !== null
             && ($user->hasRole('super_admin') || $user->can('update_device'));
+    }
+
+    public static function profile(Device $device): ?FingerprintConnectionProfile
+    {
+        return $device->fingerprintConnectionProfile;
+    }
+
+    public static function port(Device $device): int
+    {
+        $port = self::profile($device)?->port ?? 4370;
+        if ($port < 1 || $port > 65535) {
+            throw new RuntimeException('Port UDP fingerprint tidak valid.');
+        }
+        return $port;
+    }
+
+    public static function revision(Device $device): ?string
+    {
+        return self::profile($device)?->revision;
     }
 
     public static function address(Device $device): string

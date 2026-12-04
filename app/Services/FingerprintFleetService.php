@@ -110,10 +110,12 @@ final class FingerprintFleetService
         return $targets;
     }
 
-    public static function targetStillMatches(Device $device, ?string $expected): bool
+    public static function targetStillMatches(Device $device, ?string $expected, int $port = 4370, ?string $revision = null): bool
     {
         if ($expected === null || ! FingerprintBulkRebootService::isEligible($device)
-            || FingerprintDevice::address($device) !== $expected) {
+            || FingerprintDevice::address($device) !== $expected
+            || FingerprintDevice::port($device) !== $port
+            || FingerprintDevice::revision($device) !== $revision) {
             return false;
         }
         // One routable UDP endpoint must not represent multiple fingerprint records.
@@ -187,7 +189,7 @@ final class FingerprintFleetService
             if ($scheduleKey && DB::table('fingerprint_fleet_runs')->where('schedule_key', $scheduleKey)->exists()) {
                 return ['id' => null, 'queued' => 0, 'skipped' => 0];
             }
-            $query = self::devices()->with(['type', 'ip', 'managementInterface.ipAddress']);
+            $query = self::devices()->with(['type', 'ip', 'managementInterface.ipAddress', 'fingerprintConnectionProfile']);
             if ($ids !== null) {
                 $query->whereIn('id', $ids);
             }
@@ -243,6 +245,7 @@ final class FingerprintFleetService
                     $available = now()->addSeconds($queued * 2);
                     $itemId = DB::table('fingerprint_fleet_items')->insertGetId([
                         'run_id' => $runId, 'device_id' => $device->id, 'device_name' => $device->nama, 'target_ip' => $target,
+                        'target_port' => FingerprintDevice::port($device), 'target_config_revision' => FingerprintDevice::revision($device),
                         'status' => $reason ? 'skipped' : 'queued', 'message' => $reason,
                         'available_at' => $reason ? null : $available,
                         'created_at' => now(), 'updated_at' => now(),
