@@ -35,12 +35,10 @@ class AaaInventoryWorkflowTest extends TestCase
         Schema::create('devices', function (Blueprint $t): void {$t->id();$t->string('nama');});
         Schema::create('users', function (Blueprint $t): void {$t->id();$t->string('name');$t->boolean('is_active');});
         (require database_path('migrations/2024_04_02_105858_create_jobs_table.php'))->up();
-        // Use the actual Spatie role tables through its published migration.
-        Schema::create('roles',function(Blueprint $t):void{$t->id();$t->string('name');$t->string('guard_name');$t->timestamps();});
-        Schema::create('permissions',function(Blueprint $t):void{$t->id();$t->string('name');$t->string('guard_name');$t->timestamps();});
-        Schema::create('model_has_roles',function(Blueprint $t):void{$t->unsignedBigInteger('role_id');$t->string('model_type');$t->unsignedBigInteger('model_id');});
-        Schema::create('model_has_permissions',function(Blueprint $t):void{$t->unsignedBigInteger('permission_id');$t->string('model_type');$t->unsignedBigInteger('model_id');});
-        Schema::create('role_has_permissions',function(Blueprint $t):void{$t->unsignedBigInteger('role_id');$t->unsignedBigInteger('permission_id');});
+        // Reuse real auth migrations so the User model's eager-loaded Breezy
+        // relation and Spatie role queries use the same schema as production.
+        (require database_path('migrations/2023_11_05_061128_create_permission_tables.php'))->up();
+        (require database_path('migrations/2026_10_07_070000_create_breezy_sessions_table.php'))->up();
         (require database_path('migrations/2026_12_04_000005_create_aaa_inventory_tables.php'))->up();
         DB::table('users')->insert([['id'=>1,'name'=>'Admin','is_active'=>true],['id'=>2,'name'=>'Operator','is_active'=>true]]);
         DB::table('roles')->insert(['id'=>1,'name'=>'super_admin','guard_name'=>'web']);
@@ -123,5 +121,43 @@ class AaaInventoryWorkflowTest extends TestCase
         $backend = $this->createBackend();
         $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
         app(AaaInventoryService::class)->request(User::findOrFail(2),$backend->id);
+    }
+
+    public function test_refresh_rejects_revoked_actor_after_enqueue(): void
+    {
+        $backend = $this->createBackend();
+        $service = app(AaaInventoryService::class);
+        $id = $service->request($this->admin,$backend->id);
+        DB::table('users')->where('id',1)->update(['is_active'=>false]);
+        $reader = Mockery::mock(AaaInventoryReader::class);
+        $reader->shouldNotReceive('read');
+        (new RefreshAaaInventory($id))->handle($service,$reader);
+        $this->assertSame('cancelled',DB::table('aaa_inventory_runs')->where('id',$id)->value('status'));
+        $this->assertSame(0, DB::table('aaa_inventory_entries')->count());
+    }
+
+    public function test_duplicate_refresh_is_rejected_and_lock_contention_does_not_consume_job(): void
+    {
+        $backend = $this->createBackend();
+        $service = app(AaaInventoryService::class);
+        $id = $service->request($this->admin,$backend->id);
+        try {
+            $service->request($this->admin,$backend->id);
+            $this->fail('Duplicate refresh must be rejected');
+        } catch (AaaInventoryException $e) {
+            $this->assertStringContainsString('masih aktif',$e->getMessage());
+        }
+        $lock = Cache::lock(AaaInventoryService::lockKey($backend->id),220);
+        $this->assertTrue($lock->get());
+        try {
+            $reader = Mockery::mock(AaaInventoryReader::class);
+            $reader->shouldNotReceive('read');
+            $this->assertFalse($service->execute($id,$reader));
+            $this->assertSame('queued',DB::table('aaa_inventory_runs')->where('id',$id)->value('status'));
+        } finally {
+            $lock->release();
+        }
+        $this->assertTrue($service->execute($id,$this->reader([])));
+        $this->assertSame('success',DB::table('aaa_inventory_runs')->where('id',$id)->value('status'));
     }
 }

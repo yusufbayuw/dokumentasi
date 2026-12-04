@@ -15,7 +15,7 @@ class RefreshAaaInventory implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public int $tries = 1;
+    public int $tries = 3;
     public int $timeout = 180;
     public bool $failOnTimeout = true;
 
@@ -26,7 +26,9 @@ class RefreshAaaInventory implements ShouldQueue
 
     public function handle(AaaInventoryService $service, AaaInventoryReader $reader): void
     {
-        $service->execute($this->runId, $reader);
+        if (! $service->execute($this->runId, $reader)) {
+            $this->release(15);
+        }
     }
 
     public function failed(Throwable $e): void

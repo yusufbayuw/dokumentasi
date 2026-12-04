@@ -20,9 +20,9 @@ If using system trust for RouterOS, omit ca. Use exact certificate hostnames; no
 
 1. Apply migrations, clear config cache, start a dedicated supervised AAA worker as the normal application OS user:
 
-    /www/server/php/81/bin/php artisan queue:work aaa --queue=aaa --sleep=2 --tries=1 --timeout=200
+    /www/server/php/81/bin/php artisan queue:work aaa --queue=aaa --sleep=2 --tries=3 --timeout=200
 
-   Queue retry_after=240; job timeout=180. Use a shared atomic cache lock backend across web/worker processes. Existing queues are unchanged.
+   Queue retry_after=240; job timeout=180. Only pre-claim lock contention releases a delivery (15 seconds, maximum three attempts); claimed runs are never repeated. Editing a backend cancels its queued refresh. Use a shared atomic cache lock backend across web/worker processes. Existing queues are unchanged.
 
 2. In AAA & RADIUS > Backend Connections add an endpoint, choose mode, optionally link to CMDB device, enter dedicated account credentials, enable and save.
 3. Click Test & Refresh. This checks that all required inventory datasets are readable. It is not a RADIUS Access-Request and does not authenticate a network user.

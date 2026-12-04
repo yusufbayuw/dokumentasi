@@ -73,10 +73,11 @@ class AaaInventoryReader
         foreach (self::ROUTER_DATASETS[$mode] as $category => [$path, $nameField, $profileField, $disabledField]) {
             $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField])));
             $response = $client->get($path, ['.proplist' => implode(',', $projection)]);
+            $stream = $response->toPsrResponse()->getBody();
             if (! $response->successful()) {
+                $stream->close();
                 throw new AaaInventoryException('RouterOS menolak pembacaan '.$category.' (HTTP '.$response->status().').');
             }
-            $stream = $response->toPsrResponse()->getBody();
             $body = '';
             $deadline = microtime(true) + 8;
             try {

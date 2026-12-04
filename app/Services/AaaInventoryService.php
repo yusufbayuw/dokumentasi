@@ -63,6 +63,13 @@ final class AaaInventoryService
                 $backend->last_status = null;
                 $backend->last_success_at = null;
                 $backend->save();
+                if ($id !== null) {
+                    // Explicit cancellation lets an edited backend be refreshed
+                    // immediately without waiting for a stale queue delivery.
+                    DB::table('aaa_inventory_runs')->where('aaa_backend_id',$id)
+                        ->where('status','queued')->update(['status'=>'cancelled',
+                            'message'=>'Konfigurasi backend berubah.','updated_at'=>now()]);
+                }
                 // Retain the inventory for reference but mark it unverified.
                 app(ActivityLogger::class)->log('aaa.backend_saved', $backend, [], ['mode'=>$backend->mode,'endpoint_key'=>$backend->endpoint_key,'enabled'=>$backend->enabled],
                     'Konfigurasi backend AAA disimpan.', $actor->id);
@@ -115,44 +122,44 @@ final class AaaInventoryService
         }
     }
 
-    public function execute(int $runId, AaaInventoryReader $reader): void
+    public function execute(int $runId, AaaInventoryReader $reader): bool
     {
         $run = AaaInventoryRun::query()->find($runId);
         if (! $run || $run->status !== 'queued') {
-            return;
+            return true;
         }
         $lock = Cache::lock(self::lockKey($run->aaa_backend_id), 220);
         if (! $lock->get()) {
-            // Another delivery may already have claimed the run. Never turn
-            // a running job into a failure from a duplicate delivery.
-            return;
+            // Release a still-queued delivery for bounded retry. Never
+            // mark a concurrent running delivery failed.
+            return false;
         }
         try {
             $run->refresh();
             if ($run->status !== 'queued') {
-                return;
+                return true;
             }
             $backend = AaaBackend::query()->find($run->aaa_backend_id);
             $actor = $run->requested_by ? User::find($run->requested_by) : null;
             if (! AaaAccess::allowed($actor) || ! $backend?->enabled || $backend->revision !== $run->backend_revision
                 || $run->created_at->lt(now()->subHour())) {
                 $this->finish($run, 'cancelled', 'Hak akses, konfigurasi atau masa berlaku antrean berubah.');
-                return;
+                return true;
             }
             if (AaaEndpoint::digest($backend->mode,$backend->endpoint_key) !== $run->endpoint_digest) {
                 $this->finish($run, 'cancelled', 'Endpoint berubah; jalankan refresh baru.');
-                return;
+                return true;
             }
             if (DB::table('aaa_inventory_runs')->where('id',$runId)->where('status','queued')
                 ->update(['status'=>'running','updated_at'=>now()]) !== 1) {
-                return;
+                return true;
             }
             $backend->forceFill(['last_status'=>'running'])->save();
             $rows = $reader->read($backend);
             $actor = $run->requested_by ? User::find($run->requested_by) : null;
             if (! AaaAccess::allowed($actor) || AaaEndpoint::digest($backend->mode,$backend->endpoint_key) !== $run->endpoint_digest) {
                 $this->finish($run, 'cancelled', 'Hak akses atau endpoint berubah; snapshot lama dipertahankan.');
-                return;
+                return true;
             }
             DB::transaction(function () use ($run,$backend,$rows): void {
                 // Refuse to publish a result if a stale/failed run or changed
@@ -181,6 +188,7 @@ final class AaaInventoryService
         } finally {
             $lock->release();
         }
+        return true;
     }
 
     private function finish(AaaInventoryRun $run, string $status, string $message): void
