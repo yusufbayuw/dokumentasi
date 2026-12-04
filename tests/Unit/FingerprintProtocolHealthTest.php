@@ -29,4 +29,17 @@ class FingerprintProtocolHealthTest extends TestCase
         $snapshot->clock_probe_at = now()->subMinutes(61);
         $this->assertSame('stale', FingerprintHealth::clockStatus($snapshot, 60));
     }
+
+    public function test_untrusted_reference_is_distinct_from_device_clock_failure(): void
+    {
+        $snapshot = (new FingerprintDeviceSnapshot())->forceFill([
+            'protocol_ok' => true, 'protocol_state' => 'authorized', 'protocol_checked_at' => now(),
+            'clock_ready' => null, 'clock_probe_at' => now(),
+            'clock_error' => 'NTP server: synthetic unavailable',
+        ]);
+        $this->assertSame('online', FingerprintHealth::status($snapshot, 60));
+        $this->assertSame('untrusted', FingerprintHealth::clockStatus($snapshot, 60));
+        $snapshot->clock_probe_at = now()->subMinutes(61);
+        $this->assertSame('stale', FingerprintHealth::clockStatus($snapshot, 60));
+    }
 }

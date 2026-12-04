@@ -39,4 +39,34 @@ class FingerprintFleetScheduleTest extends TestCase
         $this->assertFalse(FingerprintFleetService::due($schedule, CarbonImmutable::parse('2026-12-05 04:00', 'Asia/Jakarta')));
         $this->assertFalse(FingerprintFleetService::due($schedule, CarbonImmutable::parse('2026-12-04 04:01', 'Asia/Jakarta')));
     }
+
+    public function test_new_clock_schedule_defaults_to_15_minutes_but_saved_schedule_is_preserved(): void
+    {
+        $default = FingerprintFleetService::defaults()['schedules']['clock'];
+        $this->assertFalse($default['enabled']);
+        $this->assertSame('interval', $default['frequency']);
+        $this->assertSame(15, $default['interval']);
+        $saved = FingerprintFleetService::normalize(['schedules' => ['clock' => [
+            'enabled' => true, 'frequency' => 'daily', 'time' => '04:00', 'interval' => 60,
+        ]]])['schedules']['clock'];
+        $this->assertSame('daily', $saved['frequency']);
+        $this->assertSame(60, $saved['interval']);
+        $this->assertTrue($saved['enabled']);
+    }
+
+    public function test_recovery_requires_global_enable_schedule_day_and_included_target(): void
+    {
+        $settings = FingerprintFleetService::normalize(['enabled' => true, 'schedules' => [
+            'clock' => ['enabled' => true, 'days' => [5], 'exclude' => [2]],
+        ]]);
+        $friday = CarbonImmutable::parse('2026-12-04 08:00', 'Asia/Jakarta');
+        $this->assertTrue(FingerprintFleetService::clockRecoveryEnabled($settings, 1, $friday));
+        $this->assertFalse(FingerprintFleetService::clockRecoveryEnabled($settings, 2, $friday));
+        $this->assertFalse(FingerprintFleetService::clockRecoveryEnabled($settings, 1, $friday->addDay()));
+        $settings['clock_on_reconnect'] = false;
+        $this->assertFalse(FingerprintFleetService::clockRecoveryEnabled($settings, 1, $friday));
+        $settings['clock_on_reconnect'] = true;
+        $settings['enabled'] = false;
+        $this->assertFalse(FingerprintFleetService::clockRecoveryEnabled($settings, 1, $friday));
+    }
 }
