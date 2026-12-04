@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use App\Services\FingerprintFleetService;
+use App\Services\ServerClockHealth;
 use Filament\Forms;
 use Filament\Forms\Form;
 use Filament\Notifications\Notification;
@@ -32,7 +33,8 @@ class FingerprintSchedule extends FingerprintBasePage
                 $options['interval'] = 'Interval (kelipatan waktu WIB)';
             }
             $tabs[] = Forms\Components\Tabs\Tab::make($label)->schema([
-                Forms\Components\Toggle::make($prefix.'enabled')->label('Aktifkan jadwal')->live(),
+                Forms\Components\Toggle::make($prefix.'enabled')->label($operation === 'clock' ? 'Aktifkan Sync Time otomatis' : 'Aktifkan jadwal')->live()
+                    ->helperText($operation === 'clock' ? 'Cek dan koreksi jam hanya jika selisih melebihi toleransi. Disarankan interval 15 menit, setiap hari.' : null),
                 Forms\Components\Select::make($prefix.'frequency')->label('Frekuensi')->options($options)->required()->live(),
                 Forms\Components\TextInput::make($prefix.'time')->label('Jam pelaksanaan (HH:MM WIB)')
                     ->regex('/^(?:[01]\d|2[0-3]):[0-5]\d$/D')->required()
@@ -54,12 +56,20 @@ class FingerprintSchedule extends FingerprintBasePage
                 Forms\Components\Toggle::make('enabled')->label('Aktifkan otomasi baru'),
                 Forms\Components\Toggle::make('notify')->label('Database notification jika gagal'),
             ])->columns(2),
-            Forms\Components\Section::make('Post-Reboot')->description('Sinkronisasi otomatis hanya jika master aktif, opsi ini aktif, dan perangkat merespons protokol fingerprint.')->schema([
+            Forms\Components\Section::make('Sync Time — referensi dan toleransi')->description('Server aplikasi menjadi referensi WIB; penulisan waktu ditolak jika worker tidak dapat memastikan jam OS tersinkronisasi. Check Time Drift tetap merupakan perbandingan baca-saja.')->schema([
+                Forms\Components\Placeholder::make('server_clock_status')->label('Status jam OS (server web)')
+                    ->content(fn (): string => app(ServerClockHealth::class)->status()['message'])
+                    ->helperText('Worker memeriksa status OS-nya sendiri sebelum koreksi. Ini indikator sinkronisasi OS, bukan jaminan akurasi absolut.'),
+                Forms\Components\TextInput::make('tolerance')->label('Toleransi selisih semua Sync Time (detik)')->integer()->minValue(1)->maxValue(30)->required()
+                    ->helperText('Default 3 detik. Jam di dalam toleransi tidak ditulis ulang.'),
+                Forms\Components\Toggle::make('clock_on_reconnect')->label('Cek dan koreksi setelah koneksi pulih')
+                    ->helperText('Memerlukan otomasi global dan jadwal Sync Time aktif. Dijalankan saat Check Connection mendeteksi perangkat pulih, mengikuti hari dan pengecualian jadwal Sync Time.')->columnSpanFull(),
+            ])->columns(2),
+            Forms\Components\Section::make('Post-Reboot')->description('Sync Time setelah reboot menggunakan referensi dan toleransi yang sama. Sinkronisasi otomatis hanya jika master aktif, opsi ini aktif, dan perangkat merespons protokol fingerprint.')->schema([
                 Forms\Components\Toggle::make('post_reboot')->label('Sync Time setelah reboot terjadwal')->columnSpanFull(),
                 Forms\Components\TextInput::make('initial_delay')->label('Tunggu awal (detik)')->integer()->minValue(10)->maxValue(120)->required(),
                 Forms\Components\TextInput::make('probe_interval')->label('Interval cek (detik)')->integer()->minValue(10)->maxValue(120)->required(),
                 Forms\Components\TextInput::make('max_wait')->label('Batas tunggu (detik)')->integer()->minValue(60)->maxValue(900)->required(),
-                Forms\Components\TextInput::make('tolerance')->label('Toleransi selisih (detik)')->integer()->minValue(1)->maxValue(30)->required(),
             ])->columns(2),
             Forms\Components\Tabs::make('Jadwal')->tabs($tabs)->columnSpanFull(),
         ]);

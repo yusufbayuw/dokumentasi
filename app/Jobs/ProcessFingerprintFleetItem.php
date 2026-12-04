@@ -8,6 +8,7 @@ use App\Services\FingerprintFleetService;
 use App\Services\FingerprintService;
 use App\Support\FingerprintManagement;
 use App\Support\FingerprintProtocolException;
+use App\Support\ServerClockUntrusted;
 use App\Support\FingerprintQueue;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -74,6 +75,12 @@ class ProcessFingerprintFleetItem implements ShouldQueue
                 : 'Jadwal dinonaktifkan atau perangkat dikecualikan.');
             return;
         }
+        if ($run->operation === 'clock' && $run->source === 'scheduled'
+            && str_starts_with((string) $run->schedule_key, 'clock-recovery:')
+            && ! FingerprintFleetService::clockRecoveryEnabled($current, (int) $device->id, now('Asia/Jakarta'))) {
+            $this->finish($run, $config, 'skipped', 'Koreksi setelah koneksi pulih dinonaktifkan atau di luar hari yang dipilih.');
+            return;
+        }
         if ($run->source === 'legacy' && $current['enabled'] && $current['schedules']['reboot']['enabled']) {
             $this->finish($run, $config, $waiting ? 'sent' : 'skipped', $waiting
                 ? 'Reboot sudah dikirim; jadwal legacy telah diganti.'
@@ -133,8 +140,8 @@ class ProcessFingerprintFleetItem implements ShouldQueue
                     return;
                 }
                 $this->update(['status' => 'syncing', 'drift_before' => $drift]);
-                $this->verifyClock($device, $service, $config, \Illuminate\Support\Carbon::parse($item->deadline_at));
-                $this->finish($run, $config, 'success', 'Layanan siap; waktu mesin terverifikasi (bukan bukti reboot fisik).');
+                $corrected = $this->verifyClock($device, $service, $config, \Illuminate\Support\Carbon::parse($item->deadline_at));
+                $this->finish($run, $config, 'success', 'Layanan siap; '.$this->clockResultMessage($corrected).' (bukan bukti reboot fisik).');
                 return;
             }
             switch ($run->operation) {
@@ -155,12 +162,19 @@ class ProcessFingerprintFleetItem implements ShouldQueue
                     }
                     return;
                 case 'clock':
-                    $this->verifyClock($device, $service, $config);
-                    break;
+                    $corrected = $this->verifyClock($device, $service, $config);
+                    $this->finish($run, $config, 'success', $this->clockResultMessage($corrected));
+                    return;
                 case 'connection':
+                    $previous = DB::table('fingerprint_device_snapshots')->where('device_id', $device->id)->value('protocol_state');
                     $service->checkConnection($device);
                     $this->snapshot($device, $this->connectionReadyFields());
                     $this->finish($run, $config, 'success', 'Koneksi UDP dan sesi diotorisasi; jam belum diperiksa oleh operasi ini.');
+                    // Old unknown status is not evidence of recovery. Explicit
+                    // transport/auth/protocol failures can trigger a fresh check.
+                    if (in_array($previous, ['no_response', 'unauthorized', 'rejected'], true)) {
+                        app(FingerprintFleetService::class)->requestClockRecovery((int) $device->id, $this->itemId);
+                    }
                     return;
                 case 'drift':
                     $drift = $service->readClockDrift($device);
@@ -173,7 +187,10 @@ class ProcessFingerprintFleetItem implements ShouldQueue
             }
             $this->finish($run, $config, 'success', 'Operasi selesai.');
         } catch (Throwable $e) {
-            if (in_array($run->operation, ['connection', 'drift', 'clock'], true) || $waiting) {
+            // An unhealthy server reference is not a device/network failure.
+            if ($e instanceof ServerClockUntrusted) {
+                $this->snapshot($device, ['clock_ready' => null, 'clock_probe_at' => now(), 'clock_error' => $e->getMessage()]);
+            } elseif (in_array($run->operation, ['connection', 'drift', 'clock'], true) || $waiting) {
                 if ($e instanceof FingerprintProtocolException || in_array($run->operation, ['connection', 'drift'], true)) {
                     $this->recordProbeFailure($device, $e, $run->operation !== 'connection');
                 }
@@ -185,14 +202,22 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         }
     }
 
-    private function verifyClock(Device $device, FingerprintService $service, array $config, ?\DateTimeInterface $deadline = null): void
+    private function verifyClock(Device $device, FingerprintService $service, array $config, ?\DateTimeInterface $deadline = null): bool
     {
-        $result = $service->syncClockVerified($device, $deadline);
-        $this->update(['drift_before' => $result['before'], 'drift_after' => $result['after']]);
+        $result = $service->syncClockVerified($device, $deadline, $config['tolerance']);
+        $corrected = $result['corrected'];
+        $this->update(['drift_before' => $result['before'], 'drift_after' => $result['after'], 'records' => $corrected ? 1 : 0]);
         $this->snapshot($device, $this->clockReadyFields($result['after']));
         if (abs($result['after']) > $config['tolerance']) {
-            throw new RuntimeException('Selisih waktu setelah sinkronisasi melampaui toleransi.');
+            throw new RuntimeException('Selisih waktu setelah sinkronisasi melampaui toleransi: '.$result['after'].' detik. Tidak ada penulisan ulang otomatis.');
         }
+        return $corrected;
+    }
+
+    private function clockResultMessage(bool $corrected): string
+    {
+        return $corrected ? 'Jam dikoreksi dan hasil pembacaan ulang terverifikasi.'
+            : 'Jam sudah sesuai toleransi; tidak ada penulisan waktu.';
     }
 
     private function connectionReadyFields(): array

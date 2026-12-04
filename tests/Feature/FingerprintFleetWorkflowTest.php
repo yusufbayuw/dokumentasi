@@ -79,7 +79,7 @@ class FingerprintFleetWorkflowTest extends TestCase
         $service->shouldReceive('restart')->once()->with(Mockery::type(Device::class));
         $service->shouldReceive('readClockDrift')->once()->andThrow(new RuntimeException('Booting'));
         $service->shouldReceive('readClockDrift')->once()->andReturn(12);
-        $service->shouldReceive('syncClockVerified')->once()->andReturn(['before' => 12, 'after' => 1]);
+        $service->shouldReceive('syncClockVerified')->once()->andReturn(['before' => 12, 'after' => 1, 'corrected' => true]);
 
         (new ProcessFingerprintFleetItem($item->id, 0))->handle($service);
         $this->assertSame('waiting', $this->item($item->id)->status);

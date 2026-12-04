@@ -50,7 +50,7 @@ final class FingerprintManagement
         }
 
         if (self::canSetClock($device, $user)) {
-            $options['clock'] = 'Samakan Jam Mesin';
+            $options['clock'] = 'Sync Time (cek dan koreksi jika perlu)';
         }
 
         $options['reboot'] = 'Reboot Mesin';

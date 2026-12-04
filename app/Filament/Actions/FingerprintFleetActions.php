@@ -17,7 +17,7 @@ final class FingerprintFleetActions
 {
     public const DETAILS = [
         'reboot' => ['rebootAllFingerprint', 'heroicon-o-arrow-path', 'danger', 'Restart seluruh fingerprint secara bertahap; absensi dapat terganggu sementara.'],
-        'clock' => ['syncTimeAllFingerprint', 'heroicon-o-clock', 'warning', 'Samakan waktu seluruh fingerprint dengan server dan verifikasi hasilnya.'],
+        'clock' => ['syncTimeAllFingerprint', 'heroicon-o-clock', 'warning', 'Periksa jam terhadap server yang tersinkronisasi; koreksi hanya jika melebihi toleransi dan verifikasi hasil.'],
         'information' => ['refreshInfoAllFingerprint', 'heroicon-o-information-circle', 'info', 'Perbarui snapshot identitas, serial, firmware dan platform seluruh fingerprint.'],
         'users' => ['syncUsersAllFingerprint', 'heroicon-o-users', 'gray', 'Baca daftar pengguna mesin ke database tanpa menulis atau menghapus pengguna.'],
         'attendance' => ['pullAttendanceAllFingerprint', 'heroicon-o-arrow-down-tray', 'gray', 'Tarik log absensi ke database tanpa menghapus data pada mesin.'],
@@ -54,7 +54,7 @@ final class FingerprintFleetActions
             if ($operation === 'reboot') {
                 $action->form([
                     Checkbox::make('post_reboot')->label('Sync Time setelah perangkat siap')->default(true)
-                        ->helperText('Cek respons protokol dan verifikasi waktu setelah reboot. Tidak mengulang reboot otomatis.'),
+                        ->helperText('Cek respons protokol lalu koreksi jam jika diperlukan, dengan validasi waktu server. Tidak mengulang reboot otomatis.'),
                 ]);
             }
             $actions[] = $action;

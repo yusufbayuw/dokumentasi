@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Device;
 use App\Support\FingerprintDevice;
 use App\Support\FingerprintControlClient;
+use App\Support\ServerClockUntrusted;
 use DateTimeImmutable;
 use Rats\Zkteco\Lib\ZKTeco;
 use RuntimeException;
@@ -117,8 +118,9 @@ class FingerprintService
 
     public function syncClock(Device $device): void
     {
-        $result = $this->syncClockVerified($device);
-        if (abs($result['after']) > 3) {
+        $tolerance = FingerprintFleetService::settings()['tolerance'];
+        $result = $this->syncClockVerified($device, null, $tolerance);
+        if (abs($result['after']) > $tolerance) {
             throw new RuntimeException('Waktu fingerprint tidak terverifikasi.');
         }
     }
@@ -145,16 +147,43 @@ class FingerprintService
         return $this->control($device, fn (FingerprintControlClient $client): int => $this->clockDrift($client));
     }
 
-    public function syncClockVerified(Device $device, ?\DateTimeInterface $deadline = null): array
+    /**
+     * One correction at most; do not write a clock already within tolerance.
+     * Both forward and backward drift are compared to the NTP-disciplined OS.
+     */
+    public function syncClockVerified(Device $device, ?\DateTimeInterface $deadline = null, int $tolerance = 3): array
     {
-        return $this->control($device, function (FingerprintControlClient $client) use ($deadline): array {
-            $before = $this->clockDrift($client); // Also verifies the protocol is ready before writing.
-            $client->prepareWrite();
+        if ($tolerance < 1 || $tolerance > 30) {
+            throw new \InvalidArgumentException('Toleransi waktu harus 1–30 detik.');
+        }
+        $reference = app(ServerClockHealth::class);
+        // Fail closed even for a would-be no-op: we cannot claim an accurate
+        // clock against an untrusted reference.
+        $reference->assertSynchronized();
+        return $this->control($device, function (FingerprintControlClient $client) use ($deadline, $tolerance, $reference): array {
+            $this->clockDrift($client);
+            // The second valid clock read confirms the negotiated reply mode;
+            // use the most recent measurement, not an old queued timestamp.
+            $before = $this->clockDrift($client);
+            $reference->assertSynchronized();
             if ($deadline && now()->gte($deadline)) {
                 throw new RuntimeException('Batas tunggu terlampaui sebelum penulisan jam; tidak ada perubahan waktu.');
             }
+            if (abs($before) <= $tolerance) {
+                return ['before' => $before, 'after' => $before, 'corrected' => false];
+            }
+
+            // The two reads above already satisfy the adapter's write
+            // preflight. Capture server time at actual execution, in WIB.
             $client->writeTime(now('Asia/Jakarta'));
-            return ['before' => $before, 'after' => $this->clockDrift($client)];
+            $after = $this->clockDrift($client);
+            try {
+                $reference->assertSynchronized();
+            } catch (ServerClockUntrusted $e) {
+                throw new ServerClockUntrusted($e->getMessage().' Perintah sudah dikirim; hasil tidak terverifikasi.');
+            }
+
+            return ['before' => $before, 'after' => $after, 'corrected' => true];
         });
     }
 

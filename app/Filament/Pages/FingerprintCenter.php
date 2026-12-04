@@ -64,8 +64,8 @@ class FingerprintCenter extends FingerprintBasePage implements HasTable
                 Tables\Columns\TextColumn::make('clock_status')->label('Kesiapan jam')->badge()
                     ->state(fn (Device $record) => FingerprintHealth::clockStatus($record->fingerprintSnapshot, $freshness))
                     ->formatStateUsing(fn (string $state) => match ($state) {
-                        'ready' => 'Siap', 'failed' => 'Gagal dibaca/ditulis', 'stale' => 'Data lama', default => 'Belum diperiksa',
-                    })->color(fn (string $state) => match ($state) {'ready' => 'success', 'failed' => 'danger', 'stale' => 'warning', default => 'gray'})
+                        'ready' => 'Siap', 'failed' => 'Gagal dibaca/ditulis', 'untrusted' => 'Referensi server tidak valid', 'stale' => 'Data lama', default => 'Belum diperiksa',
+                    })->color(fn (string $state) => match ($state) {'ready' => 'success', 'failed' => 'danger', 'stale', 'untrusted' => 'warning', default => 'gray'})
                     ->tooltip(fn (Device $record) => $record->fingerprintSnapshot?->clock_error),
                 Tables\Columns\TextColumn::make('fingerprintSnapshot.protocol_checked_at')->label('Cek terakhir')->dateTime('d/m H:i:s')->placeholder('—'),
                 Tables\Columns\TextColumn::make('fingerprintSnapshot.time_drift_seconds')->label('Time Drift (s)')->placeholder('—')
