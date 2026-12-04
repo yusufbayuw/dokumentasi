@@ -137,7 +137,11 @@ class AaaRouterLocalWriter
                     throw new AaaInventoryException('Akun harus dinonaktifkan sebelum dihapus.');
                 }
             } else {
-                if (($current['rate-limit'] ?? '') !== ($payload['expected_rate'] ?? '')) {
+                $currentRate = $current['rate-limit'] ?? '';
+                if ($currentRate !== '' && AaaLocalPolicy::rateBits($currentRate) === null) {
+                    throw new AaaInventoryException('Rate limit kompleks harus dikelola langsung di RouterOS.');
+                }
+                if ($currentRate !== ($payload['expected_rate'] ?? '')) {
                     throw new AaaInventoryException('Rate limit berubah sejak snapshot; lakukan refresh.');
                 }
             }

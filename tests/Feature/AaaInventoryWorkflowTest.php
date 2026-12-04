@@ -40,6 +40,7 @@ class AaaInventoryWorkflowTest extends TestCase
         (require database_path('migrations/2023_11_05_061128_create_permission_tables.php'))->up();
         (require database_path('migrations/2026_10_07_070000_create_breezy_sessions_table.php'))->up();
         (require database_path('migrations/2026_12_04_000005_create_aaa_inventory_tables.php'))->up();
+        (require database_path('migrations/2026_12_04_000006_create_aaa_local_change_tables.php'))->up();
         DB::table('users')->insert([['id'=>1,'name'=>'Admin','is_active'=>true],['id'=>2,'name'=>'Operator','is_active'=>true]]);
         DB::table('roles')->insert(['id'=>1,'name'=>'super_admin','guard_name'=>'web']);
         DB::table('model_has_roles')->insert(['role_id'=>1,'model_type'=>User::class,'model_id'=>1]);

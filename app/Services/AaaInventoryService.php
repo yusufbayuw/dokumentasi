@@ -64,6 +64,7 @@ final class AaaInventoryService
                 $backend->last_success_at = null;
                 $backend->save();
                 if ($id !== null) {
+                    AaaLocalChangeService::cancelQueued($id,'Konfigurasi backend berubah.');
                     // Explicit cancellation lets an edited backend be refreshed
                     // immediately without waiting for a stale queue delivery.
                     DB::table('aaa_inventory_runs')->where('aaa_backend_id',$id)
@@ -99,6 +100,10 @@ final class AaaInventoryService
                     throw new AaaInventoryException('Backend dinonaktifkan.');
                 }
                 $digest = AaaEndpoint::digest($backend->mode, $backend->endpoint_key);
+                AaaLocalChangeService::expire();
+                if (DB::table('aaa_local_changes')->where('aaa_backend_id',$id)->whereIn('status',AaaLocalChangeService::ACTIVE)->exists()) {
+                    throw new AaaInventoryException('Masih ada perubahan MikroTik aktif.');
+                }
                 $runs = DB::table('aaa_inventory_runs')->where('aaa_backend_id',$id);
                 (clone $runs)->where('status','queued')->where('created_at','<',now()->subHour())
                     ->update(['status'=>'failed','message'=>'Antrean kedaluwarsa.','updated_at'=>now()]);
