@@ -144,4 +144,83 @@ class FingerprintFleetWorkflowTest extends TestCase
         $this->assertSame(0, $result['queued']);
         $this->assertSame(1, DB::table('jobs')->count());
     }
+
+    public function test_queued_target_cannot_follow_a_changed_ip(): void
+    {
+        $item = $this->startRun();
+        $this->assertSame('192.0.2.5', $item->target_ip);
+        DB::table('ip_addresses')->where('id', 1)->update(['nama' => '192.0.2.6']);
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldNotReceive('restart');
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $this->assertSame('failed', $this->item($item->id)->status);
+    }
+
+    public function test_duplicate_management_address_is_skipped_even_for_one_selected_device(): void
+    {
+        DB::table('devices')->insert(['id' => 2, 'nama' => 'Duplicate', 'type_device_id' => 1, 'ip_address_id' => 1, 'auto_reboot_enabled' => true]);
+        $result = app(FingerprintFleetService::class)->start('reboot', null, 'legacy', [1], null, 'synthetic:1');
+        $this->assertSame(0, $result['queued']);
+        $this->assertSame(1, $result['skipped']);
+        $this->assertSame(0, DB::table('jobs')->count());
+        $this->assertStringContainsString('lebih dari satu', DB::table('fingerprint_fleet_items')->value('message'));
+    }
+
+    public function test_post_reboot_cannot_follow_changed_endpoint_or_run_early(): void
+    {
+        $item = $this->startRun();
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('restart')->once();
+        $service->shouldNotReceive('readClockDrift');
+        $service->shouldNotReceive('syncClockVerified');
+        (new ProcessFingerprintFleetItem($item->id, 0))->handle($service);
+        // A premature delivery does not perform a readiness check.
+        (new ProcessFingerprintFleetItem($item->id, 1))->handle($service);
+        $this->assertSame('waiting', $this->item($item->id)->status);
+        DB::table('ip_addresses')->where('id', 1)->update(['nama' => '192.0.2.6']);
+        $this->travel(30)->seconds();
+        (new ProcessFingerprintFleetItem($item->id, 1))->handle($service);
+        $this->assertSame('failed', $this->item($item->id)->status);
+    }
+
+    public function test_master_off_during_legacy_recovery_preserves_sent_status_and_cooldown(): void
+    {
+        $item = $this->startRun();
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('restart')->once();
+        $service->shouldNotReceive('readClockDrift');
+        $service->shouldNotReceive('syncClockVerified');
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $settings = FingerprintFleetService::normalize(['enabled' => false, 'post_reboot' => true, 'notify' => false]);
+        DB::table('fingerprint_settings')->where('id', 1)->update(['configuration' => json_encode($settings)]);
+        $this->travel(30)->seconds();
+        (new ProcessFingerprintFleetItem($item->id, 1))->handle($service);
+        $this->assertSame('sent', $this->item($item->id)->status);
+        $result = app(FingerprintFleetService::class)->start('reboot', null, 'legacy', [1], null, 'synthetic:2');
+        $this->assertSame(0, $result['queued']);
+        $this->assertSame(1, $result['skipped']);
+    }
+
+    public function test_disabling_a_custom_schedule_after_reboot_keeps_cooldown(): void
+    {
+        $settings = FingerprintFleetService::normalize([
+            'enabled' => true, 'post_reboot' => true, 'notify' => false,
+            'schedules' => ['reboot' => ['enabled' => true]],
+        ]);
+        DB::table('fingerprint_settings')->where('id', 1)->update(['configuration' => json_encode($settings)]);
+        $result = app(FingerprintFleetService::class)->start('reboot', null, 'scheduled', [1], null, 'synthetic:custom');
+        $item = DB::table('fingerprint_fleet_items')->where('run_id', $result['id'])->first();
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('restart')->once();
+        $service->shouldNotReceive('readClockDrift');
+        $service->shouldNotReceive('syncClockVerified');
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $settings['schedules']['reboot']['enabled'] = false;
+        DB::table('fingerprint_settings')->where('id', 1)->update(['configuration' => json_encode($settings)]);
+        $this->travel(30)->seconds();
+        (new ProcessFingerprintFleetItem($item->id, 1))->handle($service);
+        $this->assertSame('sent', $this->item($item->id)->status);
+        $result = app(FingerprintFleetService::class)->start('reboot', null, 'legacy', [1], null, 'synthetic:legacy');
+        $this->assertSame(0, $result['queued']);
+    }
 }

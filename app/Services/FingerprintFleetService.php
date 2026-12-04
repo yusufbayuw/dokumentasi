@@ -95,6 +95,33 @@ final class FingerprintFleetService
         return Device::query()->whereHas('type', fn ($q) => $q->whereRaw('LOWER(nama) LIKE ?', ['%finger%']));
     }
 
+    /** Resolve addresses using the same preference as the actual UDP driver. */
+    public static function targetAddresses(): array
+    {
+        $targets = [];
+        self::devices()->with(['type', 'ip', 'managementInterface.ipAddress'])
+            ->chunkById(150, function ($devices) use (&$targets): void {
+                foreach ($devices as $device) {
+                    if (FingerprintBulkRebootService::isEligible($device)) {
+                        $targets[(int) $device->id] = FingerprintDevice::address($device);
+                    }
+                }
+            });
+        return $targets;
+    }
+
+    public static function targetStillMatches(Device $device, ?string $expected): bool
+    {
+        if ($expected === null || ! FingerprintBulkRebootService::isEligible($device)
+            || FingerprintDevice::address($device) !== $expected) {
+            return false;
+        }
+        // One routable UDP endpoint must not represent multiple fingerprint records.
+        $targets = self::targetAddresses();
+        return ($targets[(int) $device->id] ?? null) === $expected
+            && count(array_keys($targets, $expected, true)) === 1;
+    }
+
     public static function saveSettings(User $actor, array $data): void
     {
         abort_unless(self::isAdmin($actor), 403);
@@ -168,23 +195,28 @@ final class FingerprintFleetService
             if ($devices->isEmpty()) {
                 throw new RuntimeException('Tidak ada perangkat fingerprint yang sesuai.');
             }
-            $busy = DB::table('fingerprint_fleet_items')->whereIn('device_id', $devices->modelKeys())
-                ->whereIn('status', self::ACTIVE)->pluck('device_id')->map(fn ($id) => (int) $id)->all();
+            $targets = self::targetAddresses();
+            $addressCounts = array_count_values($targets);
+            $selectedAddresses = array_values(array_intersect_key($targets, array_flip($devices->modelKeys())));
+            $busy = DB::table('fingerprint_fleet_items')
+                ->where(fn ($q) => $q->whereIn('device_id', $devices->modelKeys())->orWhereIn('target_ip', $selectedAddresses))
+                ->whereIn('status', self::ACTIVE)->get(['device_id', 'target_ip']);
             // Keep a per-device cooldown for all reboot paths, including commands
             // with uncertain acknowledgement; a duplicate request is never a retry.
             $recentReboots = DB::table('fingerprint_fleet_items as i')
                 ->join('fingerprint_fleet_runs as r', 'r.id', '=', 'i.run_id')
-                ->whereIn('i.device_id', $devices->modelKeys())->where('r.operation', 'reboot')
+                ->where(fn ($q) => $q->whereIn('i.device_id', $devices->modelKeys())->orWhereIn('i.target_ip', $selectedAddresses))
+                ->where('r.operation', 'reboot')
                 ->whereIn('i.status', ['sent', 'success', 'uncertain', 'failed', 'timeout'])
                 ->where('i.updated_at', '>=', now()->subMinutes(10))
-                ->pluck('i.device_id')->map(fn ($id) => (int) $id)->all();
+                ->get(['i.device_id', 'i.target_ip']);
             if ($source === 'individual') {
                 abort_unless(self::allowed($devices->first(), $actor, $operation, $source), 403);
                 if ($operation === 'reboot' && $config['post_reboot']) {
                     abort_unless(FingerprintManagement::canSetClock($devices->first(), $actor), 403);
                 }
             }
-            return DB::transaction(function () use ($operation, $actor, $source, $scheduleKey, $config, $devices, $busy, $recentReboots): array {
+            return DB::transaction(function () use ($operation, $actor, $source, $scheduleKey, $config, $devices, $busy, $recentReboots, $targets, $addressCounts): array {
                 $runId = DB::table('fingerprint_fleet_runs')->insertGetId([
                     'requested_by' => $actor?->id, 'source' => $source, 'operation' => $operation,
                     'schedule_key' => $scheduleKey, 'configuration' => json_encode($config, JSON_THROW_ON_ERROR),
@@ -193,18 +225,24 @@ final class FingerprintFleetService
                 $queued = $skipped = 0;
                 foreach ($devices as $device) {
                     $reason = null;
+                    $target = $targets[(int) $device->id] ?? null;
+                    $matches = fn ($item) => (int) $item->device_id === (int) $device->id
+                        || ($target !== null && $item->target_ip === $target);
                     if (! self::allowed($device, $actor, $operation, $source)) {
                         $reason = 'Hak akses tidak berlaku.';
-                    } elseif (! FingerprintBulkRebootService::isEligible($device)) {
-                        $reason = 'Management IPv4 tidak valid.';
-                    } elseif (in_array((int) $device->id, $busy, true)) {
-                        $reason = 'Operasi lain masih aktif pada perangkat.';
-                    } elseif ($operation === 'reboot' && in_array((int) $device->id, $recentReboots, true)) {
+                    } elseif ($target === null || ! FingerprintBulkRebootService::isEligible($device)
+                        || FingerprintDevice::address($device) !== $target) {
+                        $reason = 'Management IPv4 tidak valid atau berubah.';
+                    } elseif (($addressCounts[$target] ?? 0) !== 1) {
+                        $reason = 'Management IPv4 dipakai lebih dari satu fingerprint; koreksi CMDB dahulu.';
+                    } elseif ($busy->contains($matches)) {
+                        $reason = 'Operasi lain masih aktif pada perangkat atau endpoint.';
+                    } elseif ($operation === 'reboot' && $recentReboots->contains($matches)) {
                         $reason = 'Reboot sebelumnya masih dalam cooldown 10 menit.';
                     }
                     $available = now()->addSeconds($queued * 2);
                     $itemId = DB::table('fingerprint_fleet_items')->insertGetId([
-                        'run_id' => $runId, 'device_id' => $device->id, 'device_name' => $device->nama,
+                        'run_id' => $runId, 'device_id' => $device->id, 'device_name' => $device->nama, 'target_ip' => $target,
                         'status' => $reason ? 'skipped' : 'queued', 'message' => $reason,
                         'available_at' => $reason ? null : $available,
                         'created_at' => now(), 'updated_at' => now(),

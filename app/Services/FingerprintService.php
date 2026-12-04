@@ -139,10 +139,13 @@ class FingerprintService
         return $this->control($device, fn (FingerprintControlClient $client): int => $this->clockDrift($client));
     }
 
-    public function syncClockVerified(Device $device): array
+    public function syncClockVerified(Device $device, ?\DateTimeInterface $deadline = null): array
     {
-        return $this->control($device, function (FingerprintControlClient $client): array {
+        return $this->control($device, function (FingerprintControlClient $client) use ($deadline): array {
             $before = $this->clockDrift($client); // Also verifies the protocol is ready before writing.
+            if ($deadline && now()->gte($deadline)) {
+                throw new RuntimeException('Batas tunggu terlampaui sebelum penulisan jam; tidak ada perubahan waktu.');
+            }
             $client->writeTime(now('Asia/Jakarta'));
             return ['before' => $before, 'after' => $this->clockDrift($client)];
         });

@@ -37,33 +37,55 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         if (! $item || (int) $item->generation !== $this->generation || ! in_array($item->status, ['queued', 'waiting'], true)) {
             return;
         }
+        // The real database queue honors its delay. A stale/premature delivery must
+        // not bypass the initial boot delay or the staggered release time.
+        if ($item->available_at && now()->lt(\Illuminate\Support\Carbon::parse($item->available_at))) {
+            return;
+        }
         $run = DB::table('fingerprint_fleet_runs')->find($item->run_id);
-        $device = Device::with(['type', 'ip', 'managementInterface.ipAddress'])->find($item->device_id);
-        $actor = $run?->requested_by ? User::find($run->requested_by) : null;
-        if (! $run || ! $device || ! FingerprintFleetService::allowed($device, $actor, $run->operation, $run->source)) {
-            $this->update(['status' => 'failed', 'message' => 'Perangkat atau hak akses tidak berlaku.']);
+        if (! $run) {
             return;
         }
         $config = FingerprintFleetService::normalize(json_decode($run->configuration, true) ?: []);
+        $waiting = $item->status === 'waiting';
+        $device = Device::with(['type', 'ip', 'managementInterface.ipAddress'])->find($item->device_id);
+        $actor = $run->requested_by ? User::find($run->requested_by) : null;
+        if (! $device || ! FingerprintFleetService::allowed($device, $actor, $run->operation, $run->source)) {
+            $this->finish($run, $config, 'failed', $waiting
+                ? 'Reboot sudah dikirim; hak akses atau perangkat berubah, sinkronisasi dibatalkan.'
+                : 'Perangkat atau hak akses tidak berlaku.');
+            return;
+        }
+        if (! FingerprintFleetService::targetStillMatches($device, $item->target_ip)) {
+            $this->finish($run, $config, 'failed', $waiting
+                ? 'Reboot sudah dikirim; endpoint berubah/duplikat, sinkronisasi dibatalkan.'
+                : 'Endpoint berubah/duplikat; perintah tidak dikirim.');
+            return;
+        }
         $current = FingerprintFleetService::settings();
         // A setting disabled or device excluded while queued must not execute.
+        // If reboot was already sent, retain that fact and its cooldown.
         if ($run->source === 'scheduled' && (! $current['enabled']
             || ! $current['schedules'][$run->operation]['enabled']
             || in_array((int) $device->id, $current['schedules'][$run->operation]['exclude'], true))) {
-            $this->finish($run, $config, 'skipped', 'Jadwal dinonaktifkan atau perangkat dikecualikan.');
+            $this->finish($run, $config, $waiting ? 'sent' : 'skipped', $waiting
+                ? 'Reboot sudah dikirim; jadwal dinonaktifkan atau perangkat dikecualikan.'
+                : 'Jadwal dinonaktifkan atau perangkat dikecualikan.');
             return;
         }
         if ($run->source === 'legacy' && $current['enabled'] && $current['schedules']['reboot']['enabled']) {
-            $this->finish($run, $config, 'skipped', 'Jadwal reboot legacy telah diganti.');
+            $this->finish($run, $config, $waiting ? 'sent' : 'skipped', $waiting
+                ? 'Reboot sudah dikirim; jadwal legacy telah diganti.'
+                : 'Jadwal reboot legacy telah diganti.');
             return;
         }
         if ($item->status === 'queued' && $item->available_at && now()->gt(\Illuminate\Support\Carbon::parse($item->available_at)->addHour())) {
             $this->finish($run, $config, 'failed', 'Antrean kedaluwarsa; periksa worker fingerprint.');
             return;
         }
-        $waiting = $item->status === 'waiting';
-        if ($waiting && (! $current['post_reboot'] && in_array($run->source, ['legacy', 'scheduled'], true))) {
-            $this->finish($run, $config, 'sent', 'Post-reboot dinonaktifkan setelah perintah dikirim.');
+        if ($waiting && in_array($run->source, ['legacy', 'scheduled'], true)
+            && (! $current['enabled'] || ! $current['post_reboot'])) {
+            $this->finish($run, $config, 'sent', 'Reboot sudah dikirim; post-reboot dinonaktifkan.');
             return;
         }
         if ($waiting && now()->gte(\Illuminate\Support\Carbon::parse($item->deadline_at))) {
@@ -110,7 +132,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
                     return;
                 }
                 $this->update(['status' => 'syncing', 'drift_before' => $drift]);
-                $this->verifyClock($device, $service, $config);
+                $this->verifyClock($device, $service, $config, \Illuminate\Support\Carbon::parse($item->deadline_at));
                 $this->finish($run, $config, 'success', 'Layanan siap; waktu mesin terverifikasi (bukan bukti reboot fisik).');
                 return;
             }
@@ -156,9 +178,9 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         }
     }
 
-    private function verifyClock(Device $device, FingerprintService $service, array $config): void
+    private function verifyClock(Device $device, FingerprintService $service, array $config, ?\DateTimeInterface $deadline = null): void
     {
-        $result = $service->syncClockVerified($device);
+        $result = $service->syncClockVerified($device, $deadline);
         $this->update(['drift_before' => $result['before'], 'drift_after' => $result['after']]);
         $this->snapshot($device, ['protocol_ok' => true, 'protocol_checked_at' => now(), 'time_drift_seconds' => $result['after'], 'clock_checked_at' => now()]);
         if (abs($result['after']) > $config['tolerance']) {

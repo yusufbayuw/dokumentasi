@@ -26,6 +26,7 @@ return new class extends Migration {
             $table->foreignId('run_id')->constrained('fingerprint_fleet_runs')->cascadeOnDelete();
             $table->foreignId('device_id')->nullable()->constrained('devices')->nullOnDelete();
             $table->string('device_name');
+            $table->string('target_ip', 15)->nullable();
             $table->string('status', 24)->default('queued');
             $table->unsignedInteger('records')->default(0);
             $table->unsignedInteger('generation')->default(0);
@@ -36,6 +37,7 @@ return new class extends Migration {
             $table->text('message')->nullable();
             $table->timestamps();
             $table->index(['device_id', 'status']);
+            $table->index(['target_ip', 'status']);
             $table->index(['run_id', 'status']);
         });
         Schema::table('fingerprint_device_snapshots', function (Blueprint $table): void {
