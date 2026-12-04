@@ -9,10 +9,8 @@ use App\Filament\Resources\DeviceResource\RelationManagers\MonitoringChecksRelat
 use App\Filament\Resources\DeviceResource\RelationManagers\QualityMeasurementsRelationManager;
 use App\Filament\Resources\DeviceResource\RelationManagers\SnmpProfilesRelationManager;
 use App\Filament\Resources\DeviceResource\RelationManagers\MovementsRelationManager;
-use App\Jobs\RestartFingerprintDevice;
 use App\Support\FingerprintDevice;
 use App\Support\FingerprintManagement;
-use App\Support\FingerprintQueue;
 use App\Forms\Components\LeafletMap;
 use App\Models\Device;
 use App\Models\Ruangan;
@@ -165,8 +163,8 @@ class DeviceResource extends Resource
                             ->default(true)
                             ->inline(false),
                         Forms\Components\Toggle::make('auto_reboot_enabled')
-                            ->label('Reboot Otomatis Pukul 03:00')
-                            ->helperText('Khusus fingerprint. Default nonaktif untuk keamanan operasional.')
+                            ->label('Reboot Otomatis (Opt-in)')
+                            ->helperText('Khusus fingerprint. Default pukul 03:00 WIB; jadwal kustom di Infrastruktur → Fingerprint.')
                             ->default(false)
                             ->inline(false),
                     ]),
@@ -304,11 +302,18 @@ class DeviceResource extends Resource
                             ->options(fn (): array => FingerprintManagement::operationOptions($record, auth()->user()))
                             ->required()
                             ->live()
-                            ->afterStateUpdated(fn (Forms\Set $set) => $set('confirmRisk', false)),
+                            ->afterStateUpdated(function (Forms\Set $set, Device $record): void {
+                                $set('confirmRisk', false);
+                                $set('postReboot', FingerprintManagement::canSetClock($record, auth()->user()));
+                            }),
                         Forms\Components\Checkbox::make('confirmRisk')
                             ->label('Saya memahami perintah ini mengubah kondisi mesin dan dapat mengganggu absensi.')
                             ->accepted()
                             ->visible(fn (Forms\Get $get): bool => in_array($get('operation'), ['clock', 'reboot'], true)),
+                        Forms\Components\Checkbox::make('postReboot')
+                            ->label('Sync Time setelah perangkat siap')
+                            ->default(fn (Device $record): bool => FingerprintManagement::canSetClock($record, auth()->user()))
+                            ->visible(fn (Forms\Get $get, Device $record): bool => $get('operation') === 'reboot' && FingerprintManagement::canSetClock($record, auth()->user())),
                     ] : [])
                     ->modalSubmitActionLabel('Antrikan Operasi')
                     ->modalSubmitAction(fn (\Filament\Actions\StaticAction $action, Device $record) =>
@@ -319,6 +324,7 @@ class DeviceResource extends Resource
                             auth()->user(),
                             $data['operation'] ?? '',
                             (bool) ($data['confirmRisk'] ?? false),
+                            (bool) ($data['postReboot'] ?? false),
                         );
 
                         Notification::make()
@@ -332,20 +338,20 @@ class DeviceResource extends Resource
                     }),
                 Tables\Actions\Action::make('restart')
                     ->label('Reboot')
+                    ->tooltip('Restart mesin dan opsional sinkronisasi jam setelah siap.')
                     ->icon('heroicon-o-arrow-path')
                     ->color('warning')
                     ->requiresConfirmation()
                     ->modalHeading('Reboot perangkat fingerprint?')
                     ->modalDescription('Perangkat akan restart dan dapat tidak tersedia sementara. Pastikan tidak sedang digunakan untuk proses absensi penting.')
                     ->visible(fn (Device $record): bool => FingerprintDevice::canRestart($record, auth()->user()))
-                    ->action(function (Device $record): void {
-                        abort_unless(FingerprintDevice::canRestart($record, auth()->user()), 403);
-
-                        RestartFingerprintDevice::dispatch(
-                            $record->id,
-                            auth()->id(),
-                            'manual',
-                        )->onQueue(FingerprintQueue::NAME);
+                    ->form([
+                        Forms\Components\Checkbox::make('postReboot')->label('Sync Time setelah perangkat siap')
+                            ->default(fn (Device $record): bool => FingerprintManagement::canSetClock($record, auth()->user()))
+                            ->visible(fn (Device $record): bool => FingerprintManagement::canSetClock($record, auth()->user())),
+                    ])
+                    ->action(function (Device $record, array $data): void {
+                        FingerprintManagement::enqueue($record, auth()->user(), 'reboot', true, (bool) ($data['postReboot'] ?? false));
 
                         Notification::make()
                             ->title('Perintah reboot diantrikan')

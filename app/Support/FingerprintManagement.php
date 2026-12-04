@@ -3,8 +3,7 @@
 namespace App\Support;
 
 use App\Exports\FingerprintUsersExport;
-use App\Jobs\RestartFingerprintDevice;
-use App\Jobs\SyncFingerprintDevice;
+use App\Services\FingerprintFleetService;
 use App\Models\Device;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -16,7 +15,7 @@ final class FingerprintManagement
 {
     public static function canView(?User $user): bool
     {
-        return $user !== null && (
+        return $user !== null && $user->is_active !== false && (
             $user->hasRole('super_admin') ||
             $user->can('view_device') ||
             $user->can('view_any_device')
@@ -82,6 +81,17 @@ final class FingerprintManagement
             $attendance = $attendanceQuery->orderByDesc('event_at')->orderByDesc('id')->limit(100)->get();
         }
 
+        $runs = DB::table('fingerprint_sync_runs')->where('device_id', $id)
+            ->select(['operation', 'status', 'records', 'error', 'created_at', 'updated_at'])
+            ->orderByDesc('created_at')->limit(30)->get();
+        if (\Illuminate\Support\Facades\Schema::hasTable('fingerprint_fleet_items')) {
+            $fleet = DB::table('fingerprint_fleet_items as i')->join('fingerprint_fleet_runs as r', 'r.id', '=', 'i.run_id')
+                ->where('i.device_id', $id)
+                ->select(['r.operation', 'i.status', 'i.records', 'i.message as error', 'i.created_at', 'i.updated_at'])
+                ->orderByDesc('i.created_at')->limit(30)->get();
+            $runs = $runs->concat($fleet)->sortByDesc('created_at')->take(30)->values();
+        }
+
         return [
             'device' => $device,
             'snapshot' => $snapshot,
@@ -91,29 +101,21 @@ final class FingerprintManagement
             'userCount' => $userCount,
             'attendance' => $attendance,
             'attendanceCount' => $attendanceCount,
-            'runs' => DB::table('fingerprint_sync_runs')
-                ->where('device_id', $id)
-                ->orderByDesc('id')
-                ->limit(30)
-                ->get(),
+            'runs' => $runs,
         ];
     }
 
-    public static function enqueue(Device $device, ?User $user, string $operation, bool $confirmed = false): void
+    public static function enqueue(Device $device, ?User $user, string $operation, bool $confirmed = false, ?bool $postReboot = null): void
     {
         abort_unless($user && FingerprintDevice::isSupported($device), 403);
         abort_unless(array_key_exists($operation, self::operationOptions($device, $user)), 403);
         abort_if(in_array($operation, ['clock', 'reboot'], true) && ! $confirmed, 422);
 
-        if ($operation === 'reboot') {
-            RestartFingerprintDevice::dispatch($device->getKey(), $user->getKey(), 'manual')
-                ->onQueue(FingerprintQueue::NAME);
-
-            return;
+        $result = app(FingerprintFleetService::class)->start($operation, $user, 'individual', [(int) $device->getKey()],
+            $operation === 'reboot' ? ($postReboot ?? false) : null);
+        if (! $result['queued']) {
+            throw new \RuntimeException('Perangkat tidak dapat diantrikan; periksa operasi aktif, IPv4, atau cooldown.');
         }
-
-        SyncFingerprintDevice::dispatch($device->getKey(), $user->getKey(), $operation)
-            ->onQueue(FingerprintQueue::NAME);
     }
 
     public static function exportUsers(Device $device, ?User $user): BinaryFileResponse
