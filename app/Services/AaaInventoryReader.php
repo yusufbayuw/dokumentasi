@@ -1,0 +1,175 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\AaaBackend;
+use App\Support\AaaEndpoint;
+use App\Support\AaaInventoryException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Facades\Http;
+use PDO;
+use Throwable;
+
+/**
+ * Read-only inventory. A projection, not raw RouterOS/SQL data, is persisted.
+ * No credentials of network users are requested. No remote writes are present.
+ */
+class AaaInventoryReader
+{
+    public const MAX_ROWS = 5000;
+    public const MAX_BYTES = 4 * 1024 * 1024;
+    public const ROUTER_DATASETS = [
+        'mikrotik_local' => [
+            'hotspot_user' => ['/rest/ip/hotspot/user', 'name', 'profile', 'disabled'],
+            'hotspot_profile' => ['/rest/ip/hotspot/user/profile', 'name', null, null],
+            'ppp_secret' => ['/rest/ppp/secret', 'name', 'profile', 'disabled'],
+            'ppp_profile' => ['/rest/ppp/profile', 'name', null, null],
+            'system_user' => ['/rest/user', 'name', 'group', 'disabled'],
+            'system_group' => ['/rest/user/group', 'name', null, null],
+        ],
+        'user_manager' => [
+            'um_user' => ['/rest/user-manager/user', 'name', 'group', 'disabled'],
+            'um_group' => ['/rest/user-manager/user/group', 'name', null, null],
+            'um_profile' => ['/rest/user-manager/profile', 'name', null, null],
+            'um_limitation' => ['/rest/user-manager/limitation', 'name', null, null],
+            'um_assignment' => ['/rest/user-manager/user-profile', 'user', 'profile', null],
+        ],
+    ];
+
+    public function read(AaaBackend $backend): array
+    {
+        $endpoint = AaaEndpoint::resolve($backend->mode, $backend->endpoint_key);
+        try {
+            $rows = $backend->mode === 'freeradius'
+                ? $this->readSql($this->openSql($endpoint, $backend->username, $backend->password))
+                : $this->readRouter($this->routerClient($endpoint, $backend->username, $backend->password), $backend->mode);
+            $seen = [];
+            foreach ($rows as $row) {
+                $identity = $row['category'].':'.$row['external_key'];
+                if (isset($seen[$identity])) {
+                    throw new AaaInventoryException('Identitas sumber duplikat; snapshot lama dipertahankan.');
+                }
+                $seen[$identity] = true;
+            }
+            return $rows;
+        } catch (AaaInventoryException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            // Do not log exceptions, request objects, SQL or credentials.
+            throw new AaaInventoryException('Koneksi atau pembacaan backend gagal. Periksa akses, TLS dan schema.');
+        }
+    }
+
+    protected function routerClient(array $endpoint, string $username, #[\SensitiveParameter] string $password): PendingRequest
+    {
+        return Http::baseUrl($endpoint['url'])->withBasicAuth($username, $password)
+            ->acceptJson()->connectTimeout(3)->timeout(8)
+            ->withOptions(['verify' => $endpoint['ca'] ?? true, 'allow_redirects' => false, 'stream'=>true, 'read_timeout'=>3]);
+    }
+
+    private function readRouter(PendingRequest $client, string $mode): array
+    {
+        $result = [];
+        foreach (self::ROUTER_DATASETS[$mode] as $category => [$path, $nameField, $profileField, $disabledField]) {
+            $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField])));
+            $response = $client->get($path, ['.proplist' => implode(',', $projection)]);
+            $stream = $response->toPsrResponse()->getBody();
+            if (! $response->successful()) {
+                $stream->close();
+                throw new AaaInventoryException('RouterOS menolak pembacaan '.$category.' (HTTP '.$response->status().').');
+            }
+            $body = '';
+            $deadline = microtime(true) + 8;
+            try {
+                while (! $stream->eof()) {
+                    $chunk = $stream->read(8192);
+                    $body .= $chunk;
+                    if (strlen($body) > self::MAX_BYTES || microtime(true) > $deadline || ($chunk === '' && ! $stream->eof())) {
+                        throw new AaaInventoryException('Respons RouterOS terlalu besar atau pembacaan tidak lengkap.');
+                    }
+                }
+            } finally {
+                $stream->close();
+            }
+            $records = json_decode($body, true, 32, JSON_THROW_ON_ERROR);
+            if (! is_array($records) || ! array_is_list($records) || count($records) > self::MAX_ROWS) {
+                throw new AaaInventoryException('Daftar RouterOS tidak valid atau melampaui batas inventaris.');
+            }
+            foreach ($records as $row) {
+                if (! is_array($row) || ! is_string($row['.id'] ?? null) || ! preg_match('/\A\*[a-zA-Z0-9]+\z/', $row['.id'])) {
+                    throw new AaaInventoryException('Identitas record RouterOS tidak valid.');
+                }
+                $disabled = null;
+                if ($disabledField !== null && array_key_exists($disabledField, $row)) {
+                    $disabled = match ($row[$disabledField]) {
+                        true, 'true' => true, false, 'false' => false,
+                        default => throw new AaaInventoryException('Status record RouterOS tidak valid.'),
+                    };
+                }
+                $result[] = $this->entry($category, $row['.id'], $row[$nameField] ?? null,
+                    $profileField === null ? null : ($row[$profileField] ?? null), $disabled);
+            }
+        }
+        return $result;
+    }
+
+    protected function openSql(array $endpoint, string $username, #[\SensitiveParameter] string $password): PDO
+    {
+        if (! extension_loaded('pdo_mysql')) {
+            throw new AaaInventoryException('Ekstensi pdo_mysql belum aktif pada worker.');
+        }
+        $options = [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT=>3,
+            PDO::ATTR_EMULATE_PREPARES=>false, PDO::MYSQL_ATTR_MULTI_STATEMENTS=>false];
+        if (isset($endpoint['socket'])) {
+            $dsn = 'mysql:unix_socket='.$endpoint['socket'].';dbname='.$endpoint['database'].';charset=utf8mb4';
+        } else {
+            $dsn = 'mysql:host='.$endpoint['host'].';port='.$endpoint['port'].';dbname='.$endpoint['database'].';charset=utf8mb4';
+            $options[PDO::MYSQL_ATTR_SSL_CA] = $endpoint['ca'];
+            $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+        }
+        $pdo = new PDO($dsn, $username, $password, $options);
+        if (! isset($endpoint['socket'])) {
+            // A TCP client must not silently negotiate a plaintext session.
+            $status = $pdo->query("SHOW SESSION STATUS LIKE 'Ssl_cipher'")->fetch(PDO::FETCH_NUM);
+            if (! is_array($status) || ! is_string($status[1] ?? null) || $status[1] === '') {
+                throw new AaaInventoryException('Koneksi SQL TCP tidak menggunakan TLS.');
+            }
+        }
+        return $pdo;
+    }
+
+    protected function readSql(PDO $pdo): array
+    {
+        // Standard FreeRADIUS 3.x MySQL schema. Never SELECT value, secret,
+        // attribute values, passwords or accounting data; no write statements.
+        $queries = [
+            'radius_user' => 'SELECT username AS name FROM radcheck UNION SELECT username FROM radreply UNION SELECT username FROM radusergroup',
+            'radius_group' => 'SELECT groupname AS name FROM radgroupcheck UNION SELECT groupname FROM radgroupreply UNION SELECT groupname FROM radusergroup',
+            'radius_membership' => 'SELECT DISTINCT username AS name, groupname AS profile FROM radusergroup',
+        ];
+        $result = [];
+        foreach ($queries as $category => $sql) {
+            $statement = $pdo->query($sql.' LIMIT '.(self::MAX_ROWS + 1));
+            $count = 0;
+            while ($row = $statement->fetch(PDO::FETCH_ASSOC)) {
+                if (++$count > self::MAX_ROWS) {
+                    throw new AaaInventoryException('Inventaris FreeRADIUS melebihi batas; snapshot lama dipertahankan.');
+                }
+                $profile = $row['profile'] ?? null;
+                $result[] = $this->entry($category, json_encode([$row['name'], $profile], JSON_THROW_ON_ERROR), $row['name'], $profile, null);
+            }
+            $statement->closeCursor();
+        }
+        return $result;
+    }
+
+    private function entry(string $category, string $identity, mixed $name, mixed $profile, ?bool $disabled): array
+    {
+        if (! is_string($name) || trim($name) === '' || mb_strlen($name) > 253
+            || preg_match('/[\x00-\x1f\x7f]/', $name)
+            || ($profile !== null && (! is_string($profile) || mb_strlen($profile) > 253 || preg_match('/[\x00-\x1f\x7f]/', $profile)))) {
+            throw new AaaInventoryException('Metadata identitas sumber tidak valid.');
+        }
+        return ['category'=>$category,'external_key'=>hash('sha256', $identity),'name'=>$name,'profile'=>$profile,'disabled'=>$disabled];
+    }
+}

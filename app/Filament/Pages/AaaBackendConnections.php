@@ -1,0 +1,134 @@
+<?php
+
+namespace App\Filament\Pages;
+
+use App\Models\AaaBackend;
+use App\Models\Device;
+use App\Services\AaaInventoryService;
+use App\Support\AaaEndpoint;
+use App\Support\AaaInventoryException;
+use Filament\Actions\Action;
+use Filament\Forms\Components\Placeholder;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
+use Filament\Forms\Get;
+use Filament\Notifications\Notification;
+use Filament\Tables;
+use Filament\Tables\Concerns\InteractsWithTable;
+use Filament\Tables\Contracts\HasTable;
+use Filament\Tables\Table;
+use Throwable;
+
+class AaaBackendConnections extends AaaBasePage implements HasTable
+{
+    use InteractsWithTable;
+
+    protected static ?string $title = 'Backend Connections';
+    protected static ?string $navigationIcon = 'heroicon-o-server';
+    protected static ?string $slug = 'aaa/connections';
+    protected static ?int $navigationSort = 1;
+
+    private static function schema(?AaaBackend $record = null): array
+    {
+        return [
+            TextInput::make('name')->label('Nama backend')->required()->maxLength(120),
+            Select::make('device_id')->label('Perangkat CMDB (opsional)')
+                ->options(fn () => Device::query()->orderBy('nama')->pluck('nama','id'))
+                ->searchable()->preload(),
+            Select::make('mode')->label('Mode')->options(AaaBackend::MODES)->required()->live()
+                ->disabled($record !== null)->dehydrated(),
+            Select::make('endpoint_key')->label('Endpoint yang diizinkan server')
+                ->options(fn (Get $get): array => AaaEndpoint::options((string) $get('mode')))
+                ->required()->searchable()->disabled($record !== null)->dehydrated()
+                ->helperText('Ditentukan operator server melalui AAA_ENDPOINTS_JSON; tidak menerima URL/DSN bebas.'),
+            TextInput::make('username')->label('Akun layanan read-only')->required()->maxLength(191),
+            TextInput::make('new_password')->label('Password akun layanan')->password()->autocomplete('new-password')
+                ->required($record === null)->maxLength(1024)
+                ->helperText('Kosongkan saat edit untuk mempertahankan. Password lama tidak ditampilkan.'),
+            Toggle::make('enabled')->label('Aktifkan koneksi')->default(false)
+                ->helperText('Tidak mengubah konfigurasi autentikasi pada backend.'),
+            Placeholder::make('read_only')->label('Hak akses')
+                ->content('Gunakan akun RouterOS read/rest-api tanpa write/sensitive atau akun SQL SELECT-only.'),
+        ];
+    }
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            Action::make('addBackend')->label('Tambah Backend')->icon('heroicon-o-plus')
+                ->form(self::schema())->action(function (array $data, Action $action): void {
+                    abort_unless(static::canAccess(), 403);
+                    try {
+                        app(AaaInventoryService::class)->save(auth()->user(), $data);
+                        Notification::make()->title('Backend tersimpan')->success()->send();
+                    } catch (AaaInventoryException $e) {
+                        Notification::make()->title('Backend tidak tersimpan')->body(e($e->getMessage()))->warning()->send();
+                        $action->halt();
+                    } catch (Throwable $e) {
+                        Notification::make()->title('Backend tidak dapat disimpan')->danger()->send();
+                        $action->halt();
+                    }
+                }),
+        ];
+    }
+
+    public function table(Table $table): Table
+    {
+        abort_unless(static::canAccess(), 403);
+        return $table->query(AaaBackend::query()->with('device')->select([
+                'id','device_id','name','mode','endpoint_key','username','enabled','last_status','last_success_at','created_at','updated_at',
+            ]))
+            ->columns([
+                Tables\Columns\TextColumn::make('name')->label('Backend')->searchable()->sortable(),
+                Tables\Columns\TextColumn::make('mode')->label('Mode')->badge()->formatStateUsing(fn ($state)=>AaaBackend::MODES[$state] ?? $state),
+                Tables\Columns\TextColumn::make('device.nama')->label('CMDB')->placeholder('—'),
+                Tables\Columns\TextColumn::make('endpoint_key')->label('Endpoint')->searchable(),
+                Tables\Columns\IconColumn::make('enabled')->label('Aktif')->boolean(),
+                Tables\Columns\TextColumn::make('last_status')->label('Refresh terakhir')->badge()->placeholder('Belum diuji')
+                    ->color(fn ($state)=>match($state){'success'=>'success','failed'=>'danger','queued','running'=>'info',default=>'gray'}),
+                Tables\Columns\TextColumn::make('last_success_at')->label('Snapshot terverifikasi')->dateTime('d/m/Y H:i')->placeholder('Belum ada'),
+            ])->filters([
+                Tables\Filters\SelectFilter::make('mode')->options(AaaBackend::MODES),
+                Tables\Filters\TernaryFilter::make('enabled'),
+            ])->actions([
+                Tables\Actions\Action::make('configure')->label('Pengaturan')->icon('heroicon-o-cog-6-tooth')
+                    ->form(fn (AaaBackend $record): array => self::schema($record))
+                    ->fillForm(fn (AaaBackend $record): array => [
+                        'name'=>$record->name,'device_id'=>$record->device_id,'mode'=>$record->mode,
+                        'endpoint_key'=>$record->endpoint_key,'username'=>$record->username,'enabled'=>$record->enabled,'new_password'=>null,
+                    ])
+                    ->action(function (AaaBackend $record, array $data, Tables\Actions\Action $action): void {
+                        abort_unless(static::canAccess(), 403);
+                        // Immutable backend identity comes from persisted record.
+                        $data['mode'] = $record->mode;
+                        $data['endpoint_key'] = $record->endpoint_key;
+                        try {
+                            app(AaaInventoryService::class)->save(auth()->user(), $data, $record->id);
+                            Notification::make()->title('Pengaturan tersimpan')->success()->send();
+                        } catch (AaaInventoryException $e) {
+                            Notification::make()->title('Pengaturan tidak tersimpan')->body(e($e->getMessage()))->warning()->send();
+                            $action->halt();
+                        } catch (Throwable $e) {
+                            Notification::make()->title('Pengaturan tidak dapat disimpan')->danger()->send();
+                            $action->halt();
+                        }
+                    }),
+                Tables\Actions\Action::make('refreshInventory')->label('Test & Refresh')->icon('heroicon-o-arrow-path')
+                    ->visible(fn (AaaBackend $record): bool => $record->enabled)
+                    ->requiresConfirmation()->modalDescription('Baca daftar akun dan profil dari backend ini. Tidak ada perubahan pada router atau database RADIUS.')
+                    ->action(function (AaaBackend $record): void {
+                        abort_unless(static::canAccess(), 403);
+                        try {
+                            $id = app(AaaInventoryService::class)->request(auth()->user(), $record->id);
+                            Notification::make()->title('Refresh diantrikan')->body('Run #'.$id.' — lihat Refresh History.')->success()->send();
+                        } catch (AaaInventoryException $e) {
+                            Notification::make()->title('Refresh tidak diantrikan')->body(e($e->getMessage()))->warning()->send();
+                        } catch (Throwable $e) {
+                            Notification::make()->title('Refresh tidak dapat diantrikan')->danger()->send();
+                        }
+                    }),
+            ])->poll('10s')->defaultSort('name')->paginated([10,25,50])
+            ->emptyStateHeading('Belum ada backend AAA')->emptyStateDescription('Daftarkan endpoint pada konfigurasi server, kemudian tambahkan backend.');
+    }
+}

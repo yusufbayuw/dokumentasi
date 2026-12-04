@@ -1,0 +1,47 @@
+<?php
+
+namespace App\Filament\Pages;
+
+use App\Models\AaaBackend;
+use App\Models\AaaInventoryEntry;
+use Filament\Tables;
+use Filament\Tables\Concerns\InteractsWithTable;
+use Filament\Tables\Contracts\HasTable;
+use Filament\Tables\Table;
+
+abstract class AaaInventoryPage extends AaaBasePage implements HasTable
+{
+    use InteractsWithTable;
+
+    protected static string $mode;
+    protected static array $categories;
+
+    public function table(Table $table): Table
+    {
+        abort_unless(static::canAccess(), 403);
+        return $table->query(AaaInventoryEntry::query()
+                ->whereHas('backend', fn ($q)=>$q->where('mode',static::$mode))
+                ->whereIn('category', static::$categories)
+                ->with(['backend:id,name,mode,enabled,last_status,last_success_at']))
+            ->columns([
+                Tables\Columns\TextColumn::make('name')->label('Nama user / profil')->searchable()->sortable(),
+                Tables\Columns\TextColumn::make('category')->label('Jenis')->badge()->formatStateUsing(fn ($state)=>AaaInventoryEntry::CATEGORIES[$state] ?? $state),
+                Tables\Columns\TextColumn::make('backend.name')->label('Backend')->searchable(),
+                Tables\Columns\TextColumn::make('profile')->label('Profile / Group')->searchable()->placeholder('—'),
+                Tables\Columns\TextColumn::make('account_state')->label('Status tercatat')->badge()
+                    ->state(fn (AaaInventoryEntry $record)=>$record->disabled === null ? 'Tidak diketahui' : ($record->disabled ? 'Disabled' : 'Enabled'))
+                    ->color(fn ($state)=>match($state){'Enabled'=>'success','Disabled'=>'danger',default=>'gray'}),
+                Tables\Columns\TextColumn::make('updated_at')->label('Waktu snapshot')->dateTime('d/m/Y H:i')->sortable(),
+                Tables\Columns\TextColumn::make('freshness')->label('Kualitas snapshot')->badge()
+                    ->state(fn (AaaInventoryEntry $record)=>$record->backend?->enabled
+                        && $record->backend?->last_status === 'success'
+                        && $record->backend?->last_success_at?->gte(now()->subHour()) ? 'Terbaru' : 'Perlu refresh')
+                    ->color(fn ($state)=>$state === 'Terbaru' ? 'success' : 'warning'),
+            ])->filters([
+                Tables\Filters\SelectFilter::make('category')->label('Jenis')->options(array_intersect_key(AaaInventoryEntry::CATEGORIES, array_flip(static::$categories))),
+                Tables\Filters\SelectFilter::make('aaa_backend_id')->label('Backend')
+                    ->options(fn ()=>AaaBackend::query()->where('mode',static::$mode)->orderBy('name')->pluck('name','id'))->searchable()->preload(),
+            ])->defaultSort('name')->paginated([10,25,50,100])
+            ->emptyStateHeading('Belum ada inventaris')->emptyStateDescription('Jalankan Test & Refresh melalui Backend Connections.');
+    }
+}
