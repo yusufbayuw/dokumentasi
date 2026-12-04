@@ -353,8 +353,12 @@ final class FingerprintFleetService
             $recipients = $run->requested_by ? User::whereKey($run->requested_by)->get() : User::role('super_admin')->get();
             foreach ($recipients as $recipient) {
                 if ($recipient->is_active !== false) {
+                    $detail = (string) ($item?->message ?? '');
+                    // Protocol diagnostics contain only numeric header fields, not keys or payload.
+                    // Do not echo arbitrary database/exception text into notifications.
+                    $detail = str_starts_with($detail, 'ZK ') ? ' — '.$detail : ' — lihat Keterangan pada Riwayat.';
                     \Filament\Notifications\Notification::make()->title('Operasi fingerprint bermasalah')
-                        ->body('Run #'.$run->id.' / item #'.$itemId.' / '.($item?->device_name ?? 'Perangkat').': '.$status)
+                        ->body(e('Run #'.$run->id.' / item #'.$itemId.' / '.($item?->device_name ?? 'Perangkat').': '.$status.$detail))
                         ->danger()->sendToDatabase($recipient);
                 }
             }

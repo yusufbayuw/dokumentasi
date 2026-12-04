@@ -10,17 +10,19 @@ use RuntimeException;
 use Socket;
 
 /**
- * Small, bounded UDP client for control commands only.
- * rats/zkteco V002 Time::set() contains die($t); never call that method.
- * Its generic command parser also accepts stale/negative replies. Here the
- * connected socket filters the peer, and each reply must match the session
- * and sequence and carry an expected acknowledgement.
+ * Bounded UDP control client. Never invokes the broken vendor Time::set().
+ * Adopt the reply seed from an authorized CONNECT on a fresh connected socket,
+ * like the vendor reader. Subsequent replies must preserve the device session.
+ * An alternate next-sequence convention is learned only through read-only
+ * GET_TIME replies and must be confirmed before any mutating command.
  */
 class FingerprintControlClient
 {
     private ?Socket $socket = null;
     private int $session = 0;
     private int $reply = Util::USHRT_MAX - 1;
+    private ?int $replyOffset = null;
+    private int $validClockReads = 0;
 
     public function __construct(private readonly string $ip, private readonly int $port = 4370)
     {
@@ -29,18 +31,18 @@ class FingerprintControlClient
     public function connect(): void
     {
         if (! extension_loaded('sockets')) {
-            throw new RuntimeException('Ekstensi PHP sockets belum aktif.');
+            throw new FingerprintProtocolException('CONNECT', 'local_error', 'Ekstensi PHP sockets belum aktif.');
         }
         $socket = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
         if ($socket === false) {
-            throw new RuntimeException('Socket fingerprint tidak dapat dibuat.');
+            throw new FingerprintProtocolException('CONNECT', 'local_error', 'Socket fingerprint tidak dapat dibuat.');
         }
         $this->socket = $socket;
         try {
             if (! socket_set_option($socket, SOL_SOCKET, SO_RCVTIMEO, ['sec' => 3, 'usec' => 0])
                 || ! socket_set_option($socket, SOL_SOCKET, SO_SNDTIMEO, ['sec' => 3, 'usec' => 0])
                 || ! @socket_connect($socket, $this->ip, $this->port)) {
-                throw new RuntimeException('Socket fingerprint tidak siap.');
+                throw new FingerprintProtocolException('CONNECT', 'local_error', 'Socket fingerprint tidak siap.');
             }
             $this->exchange(Util::CMD_CONNECT, '', [Util::CMD_ACK_OK]);
         } catch (\Throwable $e) {
@@ -53,18 +55,35 @@ class FingerprintControlClient
     {
         $payload = $this->exchange(Util::CMD_GET_TIME, '', [Util::CMD_ACK_OK, Util::CMD_ACK_DATA]);
         if (strlen($payload) !== 4) {
-            throw new RuntimeException('Panjang respons waktu fingerprint tidak valid.');
+            throw new FingerprintProtocolException('GET_TIME', 'rejected', 'Panjang respons waktu fingerprint tidak valid: '.strlen($payload).' byte (harus 4).');
         }
-        return self::decodeClock(unpack('Vclock', $payload)['clock']);
+        try {
+            $time = self::decodeClock(unpack('Vclock', $payload)['clock']);
+        } catch (RuntimeException $e) {
+            throw new FingerprintProtocolException('GET_TIME', 'rejected', $e->getMessage());
+        }
+        $this->validClockReads++;
+        return $time;
+    }
+
+    public function prepareWrite(): void
+    {
+        // Two successive, valid read-only replies must agree on the convention.
+        // No fallback, automatic retry or loosened ACK for a write/reboot.
+        while ($this->validClockReads < 2) {
+            $this->readTime();
+        }
     }
 
     public function writeTime(DateTimeInterface $time): void
     {
+        $this->prepareWrite();
         $this->exchange(Util::CMD_SET_TIME, pack('V', self::encodeClock($time)), [Util::CMD_ACK_OK]);
     }
 
     public function restart(): void
     {
+        $this->prepareWrite();
         $this->exchange(Util::CMD_RESTART, "\0\0", [Util::CMD_ACK_OK]);
     }
 
@@ -78,48 +97,78 @@ class FingerprintControlClient
                 $this->exchange(Util::CMD_EXIT, '', [Util::CMD_ACK_OK]);
             }
         } catch (\Throwable) {
-            // The device may already be rebooting.
+            // The device may already have disconnected.
         } finally {
             socket_close($this->socket);
             $this->socket = null;
             $this->session = 0;
             $this->reply = Util::USHRT_MAX - 1;
+            $this->replyOffset = null;
+            $this->validClockReads = 0;
         }
     }
 
     protected function exchange(int $command, string $payload, array $accepted): string
     {
+        $phase = match ($command) {
+            Util::CMD_CONNECT => 'CONNECT', Util::CMD_GET_TIME => 'GET_TIME',
+            Util::CMD_SET_TIME => 'SET_TIME', Util::CMD_RESTART => 'RESTART',
+            Util::CMD_EXIT => 'EXIT', default => 'COMMAND',
+        };
         if (! $this->socket) {
-            throw new RuntimeException('Koneksi fingerprint belum dibuka.');
+            throw new FingerprintProtocolException($phase, 'local_error', 'Koneksi fingerprint belum dibuka.');
         }
         $packet = Util::createHeader($command, 0, $this->session, $this->reply, $payload);
         $expectedReply = unpack('vreply', substr($packet, 6, 2))['reply'];
         if (@socket_send($this->socket, $packet, strlen($packet), 0) !== strlen($packet)) {
-            throw new RuntimeException('Perintah fingerprint tidak dapat dikirim.');
+            throw new FingerprintProtocolException($phase, 'local_error', 'Perintah fingerprint tidak dapat dikirim.');
         }
         $response = '';
         $bytes = @socket_recv($this->socket, $response, 1024, 0);
-        if ($bytes === false || $bytes < 8) {
-            throw new RuntimeException('Fingerprint tidak memberikan respons UDP yang lengkap.');
+        if ($bytes === false) {
+            throw new FingerprintProtocolException($phase, 'no_response', 'Tidak ada respons UDP dalam 3 detik.');
         }
-        $header = self::validateReply($response, $accepted, $this->session, $expectedReply, $command === Util::CMD_CONNECT);
+        $connecting = $command === Util::CMD_CONNECT;
+        $learning = $command === Util::CMD_GET_TIME && $this->replyOffset === null;
+        $expected = $this->replyOffset === 1 ? self::nextReply($expectedReply) : $expectedReply;
+        $header = self::validateReply($response, $accepted, $this->session, $expected, $connecting, $learning, $phase);
+        if ($learning) {
+            $this->replyOffset = $header['reply'] === $expectedReply ? 0 : 1;
+        }
         $this->session = $header['session'];
         $this->reply = $header['reply'];
 
         return substr($response, 8);
     }
 
-    public static function validateReply(string $response, array $accepted, int $session, int $reply, bool $connecting = false): array
+    private static function nextReply(int $reply): int
+    {
+        return ($reply + 1) % Util::USHRT_MAX;
+    }
+
+    public static function validateReply(string $response, array $accepted, int $session, int $reply, bool $connecting = false, bool $learning = false, string $phase = 'COMMAND'): array
     {
         if (strlen($response) < 8) {
-            throw new RuntimeException('Header fingerprint tidak lengkap.');
+            throw new FingerprintProtocolException($phase, 'rejected', 'Header fingerprint tidak lengkap: '.strlen($response).' byte.');
         }
         $header = unpack('vcommand/vchecksum/vsession/vreply', substr($response, 0, 8));
-        if (! in_array($header['command'], $accepted, true)
-            || $header['reply'] !== $reply
-            || $header['session'] === 0
-            || (! $connecting && $header['session'] !== $session)) {
-            throw new RuntimeException('Acknowledgement, sesi, atau urutan respons fingerprint tidak valid.');
+        $detail = sprintf('ACK=%d, session=%d (expected=%d), reply=%d (expected=%d), bytes=%d.',
+            $header['command'], $header['session'], $session, $header['reply'], $reply, strlen($response));
+        if ($header['command'] === Util::CMD_ACK_UNAUTH) {
+            throw new FingerprintProtocolException($phase, 'unauthorized', 'Autentikasi ditolak (COMM Key/password perangkat diperlukan atau tidak sesuai). '.$detail);
+        }
+        if (! in_array($header['command'], $accepted, true)) {
+            throw new FingerprintProtocolException($phase, 'rejected', 'Acknowledgement tidak valid. '.$detail);
+        }
+        if ($header['session'] === 0 || (! $connecting && $header['session'] !== $session)) {
+            throw new FingerprintProtocolException($phase, 'rejected', 'Session ID tidak valid. '.$detail);
+        }
+        // CONNECT is a new, authorized handshake on a fresh peer-bound socket.
+        // Its reply number is the seed, not necessarily the transmitted zero.
+        // Only the first read-only GET_TIME may learn the successor convention.
+        if (! $connecting && $header['reply'] !== $reply
+            && ! ($learning && $header['reply'] === self::nextReply($reply))) {
+            throw new FingerprintProtocolException($phase, 'rejected', 'Reply ID tidak valid. '.$detail);
         }
         return $header;
     }

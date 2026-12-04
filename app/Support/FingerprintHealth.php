@@ -21,6 +21,23 @@ final class FingerprintHealth
         if ($snapshot->protocol_checked_at->lt(now()->subMinutes($freshness))) {
             return 'stale';
         }
-        return $snapshot->protocol_ok ? 'online' : 'offline';
+        return match ($snapshot->protocol_state) {
+            'authorized' => 'online', 'no_response' => 'offline',
+            'unauthorized' => 'unauthorized', 'rejected' => 'incompatible',
+            'local_error' => 'error',
+            // Old "false" combined a protocol rejection and an actual timeout.
+            default => $snapshot->protocol_ok ? 'online' : 'unknown',
+        };
+    }
+
+    public static function clockStatus(?FingerprintDeviceSnapshot $snapshot, int $freshness): string
+    {
+        if (! $snapshot || $snapshot->clock_ready === null || ! $snapshot->clock_probe_at) {
+            return 'unknown';
+        }
+        if ($snapshot->clock_probe_at->lt(now()->subMinutes($freshness))) {
+            return 'stale';
+        }
+        return $snapshot->clock_ready ? 'ready' : 'failed';
     }
 }

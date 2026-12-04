@@ -47,6 +47,7 @@ class FingerprintFleetWorkflowTest extends TestCase
         (require database_path('migrations/2024_04_02_105858_create_jobs_table.php'))->up();
         (require database_path('migrations/2026_10_13_000000_create_fingerprint_management_tables.php'))->up();
         (require database_path('migrations/2026_12_04_000001_create_fingerprint_fleet_tables.php'))->up();
+        (require database_path('migrations/2026_12_04_000003_add_fingerprint_protocol_diagnostics.php'))->up();
         DB::table('type_devices')->insert(['id' => 1, 'nama' => 'Finger Print']);
         DB::table('ip_addresses')->insert(['id' => 1, 'nama' => '192.0.2.5']);
         DB::table('devices')->insert(['id' => 1, 'nama' => 'Synthetic fingerprint', 'type_device_id' => 1, 'ip_address_id' => 1, 'auto_reboot_enabled' => true]);
@@ -222,5 +223,55 @@ class FingerprintFleetWorkflowTest extends TestCase
         $this->assertSame('sent', $this->item($item->id)->status);
         $result = app(FingerprintFleetService::class)->start('reboot', null, 'legacy', [1], null, 'synthetic:legacy');
         $this->assertSame(0, $result['queued']);
+    }
+
+    private function startProbe(string $operation): object
+    {
+        $settings = FingerprintFleetService::normalize(['enabled' => true, 'notify' => false,
+            'schedules' => [$operation => ['enabled' => true]]]);
+        DB::table('fingerprint_settings')->where('id', 1)->update(['configuration' => json_encode($settings)]);
+        $result = app(FingerprintFleetService::class)->start($operation, null, 'scheduled', [1], null, 'probe:'.$operation);
+        $this->assertSame(1, $result['queued']);
+        return DB::table('fingerprint_fleet_items')->where('run_id', $result['id'])->first();
+    }
+
+    public function test_connection_does_not_require_clock_or_modify_clock_snapshot(): void
+    {
+        $item = $this->startProbe('connection');
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('checkConnection')->once();
+        $service->shouldNotReceive('readClockDrift');
+        $service->shouldNotReceive('syncClockVerified');
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $snapshot = DB::table('fingerprint_device_snapshots')->first();
+        $this->assertSame('success', $this->item($item->id)->status);
+        $this->assertSame('authorized', $snapshot->protocol_state);
+        $this->assertNull($snapshot->clock_ready);
+        $this->assertNull($snapshot->clock_checked_at);
+    }
+
+    public function test_unauthorized_response_is_not_labeled_offline_or_success(): void
+    {
+        $item = $this->startProbe('connection');
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('checkConnection')->once()->andThrow(new \App\Support\FingerprintProtocolException('CONNECT', 'unauthorized', 'ACK=2005'));
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $snapshot = DB::table('fingerprint_device_snapshots')->first();
+        $this->assertSame('failed', $this->item($item->id)->status);
+        $this->assertSame('unauthorized', $snapshot->protocol_state);
+        $this->assertStringContainsString('ACK=2005', $this->item($item->id)->message);
+    }
+
+    public function test_clock_failure_does_not_make_authorized_connection_offline(): void
+    {
+        $item = $this->startProbe('drift');
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('readClockDrift')->once()->andThrow(new \App\Support\FingerprintProtocolException('GET_TIME', 'rejected', 'Reply ID tidak valid.'));
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $snapshot = DB::table('fingerprint_device_snapshots')->first();
+        $this->assertSame('failed', $this->item($item->id)->status);
+        $this->assertSame('authorized', $snapshot->protocol_state);
+        $this->assertSame(0, (int) $snapshot->clock_ready);
+        $this->assertStringContainsString('Reply ID', $snapshot->clock_error);
     }
 }
