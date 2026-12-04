@@ -8,7 +8,6 @@ use App\Services\FingerprintFleetService;
 use App\Services\FingerprintService;
 use App\Support\FingerprintManagement;
 use App\Support\FingerprintQueue;
-use Filament\Notifications\Notification;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -63,6 +62,10 @@ class ProcessFingerprintFleetItem implements ShouldQueue
             return;
         }
         $waiting = $item->status === 'waiting';
+        if ($waiting && (! $current['post_reboot'] && in_array($run->source, ['legacy', 'scheduled'], true))) {
+            $this->finish($run, $config, 'sent', 'Post-reboot dinonaktifkan setelah perintah dikirim.');
+            return;
+        }
         if ($waiting && now()->gte(\Illuminate\Support\Carbon::parse($item->deadline_at))) {
             $this->finish($run, $config, 'timeout', 'Mesin belum siap setelah reboot.');
             return;
@@ -70,7 +73,11 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         $lock = Cache::lock('fingerprint-device-'.$device->id, 210);
         if (! $lock->get()) {
             if ($waiting) {
-                $this->reschedule($config['probe_interval'], 'waiting');
+                try {
+                    $this->reschedule($config['probe_interval'], 'waiting');
+                } catch (Throwable $e) {
+                    $this->finish($run, $config, 'failed', 'Penjadwalan pengecekan ulang gagal.');
+                }
             } else {
                 $this->finish($run, $config, 'failed', 'Perangkat sedang digunakan operasi lain.');
             }
@@ -189,19 +196,11 @@ class ProcessFingerprintFleetItem implements ShouldQueue
 
     private function finish(object $run, array $config, string $status, string $message): void
     {
-        $this->update(['status' => $status, 'message' => $message]);
-        if (! $config['notify'] || ! in_array($status, ['failed', 'timeout', 'uncertain'], true)) {
-            return;
-        }
-        try {
-            $recipients = $run->requested_by ? User::whereKey($run->requested_by)->get() : User::role('super_admin')->get();
-            foreach ($recipients as $recipient) {
-                if ($recipient->is_active !== false) {
-                    Notification::make()->title('Operasi fingerprint bermasalah')->body('Run #'.$run->id.' / perangkat #'.$this->itemId.': '.$status)->danger()->sendToDatabase($recipient);
-                }
-            }
-        } catch (Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning('Notifikasi fingerprint gagal.', ['item_id' => $this->itemId]);
+        $updated = DB::table('fingerprint_fleet_items')->where('id', $this->itemId)
+            ->where('generation', $this->generation)->whereIn('status', FingerprintFleetService::ACTIVE)
+            ->update(['status' => $status, 'message' => $message, 'updated_at' => now()]);
+        if ($updated === 1) {
+            FingerprintFleetService::notifyFailure($run, $config, $this->itemId, $status);
         }
     }
 

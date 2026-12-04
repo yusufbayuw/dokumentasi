@@ -99,11 +99,13 @@ final class FingerprintFleetService
     {
         abort_unless(self::isAdmin($actor), 403);
         $data = self::normalize($data);
-        DB::table('fingerprint_settings')->upsert([[
-            'id' => 1, 'configuration' => json_encode($data, JSON_THROW_ON_ERROR),
-            'created_at' => now(), 'updated_at' => now(),
-        ]], ['id'], ['configuration', 'updated_at']);
-        app(ActivityLogger::class)->log('fingerprint.settings_updated', null, [], $data, 'Konfigurasi otomasi fingerprint diperbarui.', $actor->id);
+        DB::transaction(function () use ($data, $actor): void {
+            DB::table('fingerprint_settings')->upsert([[
+                'id' => 1, 'configuration' => json_encode($data, JSON_THROW_ON_ERROR),
+                'created_at' => now(), 'updated_at' => now(),
+            ]], ['id'], ['configuration', 'updated_at']);
+            app(ActivityLogger::class)->log('fingerprint.settings_updated', null, [], $data, 'Konfigurasi otomasi fingerprint diperbarui.', $actor->id);
+        });
     }
 
     public static function allowed(Device $device, ?User $user, string $operation, string $source): bool
@@ -260,17 +262,8 @@ final class FingerprintFleetService
         }
         $config = self::settings();
         $now = now('Asia/Jakarta');
-        // Lost queued jobs expire rather than issuing an old command hours later.
-        // The generation check makes a late delivery a no-op.
-        DB::table('fingerprint_fleet_items')->where('status', 'queued')
-            ->where('available_at', '<', now()->subHour())
-            ->update(['status' => 'failed', 'message' => 'Antrean kedaluwarsa; periksa worker fingerprint.', 'updated_at' => now()]);
-        // Reconcile lost workers/dispatches without ever replaying an uncertain reboot.
-        DB::table('fingerprint_fleet_items')->whereIn('status', ['running', 'syncing'])
-            ->where('updated_at', '<', now()->subMinutes(5))
-            ->update(['status' => 'uncertain', 'message' => 'Worker berhenti; verifikasi mesin sebelum retry.', 'updated_at' => now()]);
-        DB::table('fingerprint_fleet_items')->where('status', 'waiting')->where('deadline_at', '<', now())
-            ->update(['status' => 'timeout', 'message' => 'Batas tunggu post-reboot terlampaui.', 'updated_at' => now()]);
+        // Mark stranded jobs terminal, but never automatically replay an uncertain reboot.
+        $this->expireItems();
         // Keep the original opt-in reboot at 03:00 unless replaced by an enabled custom reboot schedule.
         $customReboot = $config['enabled'] && $config['schedules']['reboot']['enabled'];
         if (! $customReboot && $now->format('H:i') === '03:00') {
@@ -283,6 +276,52 @@ final class FingerprintFleetService
             if (self::due($schedule, $now)) {
                 $this->schedule($operation, 'scheduled', $now, $schedule['exclude']);
             }
+        }
+    }
+
+    private function expireItems(): void
+    {
+        $rules = [
+            ['queued', 'available_at', now()->subHour(), 'failed', 'Antrean kedaluwarsa; periksa worker fingerprint.'],
+            ['running', 'updated_at', now()->subMinutes(5), 'uncertain', 'Worker berhenti; verifikasi mesin sebelum retry.'],
+            ['syncing', 'updated_at', now()->subMinutes(5), 'uncertain', 'Worker berhenti; verifikasi mesin sebelum retry.'],
+            ['waiting', 'deadline_at', now(), 'timeout', 'Batas tunggu post-reboot terlampaui.'],
+        ];
+        foreach ($rules as [$status, $field, $cutoff, $terminal, $message]) {
+            DB::table('fingerprint_fleet_items')->where('status', $status)->where($field, '<', $cutoff)
+                ->chunkById(100, function ($items) use ($status, $field, $cutoff, $terminal, $message): void {
+                    foreach ($items as $item) {
+                        $updated = DB::table('fingerprint_fleet_items')->where('id', $item->id)
+                            ->where('status', $status)->where('generation', $item->generation)->where($field, '<', $cutoff)
+                            ->update(['status' => $terminal, 'message' => $message, 'updated_at' => now()]);
+                        if ($updated === 1) {
+                            $run = DB::table('fingerprint_fleet_runs')->find($item->run_id);
+                            if ($run) {
+                                self::notifyFailure($run, self::normalize(json_decode($run->configuration, true) ?: []), $item->id, $terminal);
+                            }
+                        }
+                    }
+                });
+        }
+    }
+
+    public static function notifyFailure(object $run, array $config, int $itemId, string $status): void
+    {
+        if (! $config['notify'] || ! in_array($status, ['failed', 'timeout', 'uncertain'], true)) {
+            return;
+        }
+        try {
+            $item = DB::table('fingerprint_fleet_items')->find($itemId);
+            $recipients = $run->requested_by ? User::whereKey($run->requested_by)->get() : User::role('super_admin')->get();
+            foreach ($recipients as $recipient) {
+                if ($recipient->is_active !== false) {
+                    \Filament\Notifications\Notification::make()->title('Operasi fingerprint bermasalah')
+                        ->body('Run #'.$run->id.' / item #'.$itemId.' / '.($item?->device_name ?? 'Perangkat').': '.$status)
+                        ->danger()->sendToDatabase($recipient);
+                }
+            }
+        } catch (Throwable $e) {
+            Log::warning('Notifikasi fingerprint gagal.', ['item_id' => $itemId, 'error' => $e->getMessage()]);
         }
     }
 

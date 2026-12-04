@@ -1,0 +1,147 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Jobs\ProcessFingerprintFleetItem;
+use App\Models\Device;
+use App\Services\ActivityLogger;
+use App\Services\FingerprintFleetService;
+use App\Services\FingerprintService;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Mockery;
+use RuntimeException;
+use Tests\TestCase;
+
+class FingerprintFleetWorkflowTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:',
+            'database.connections.sqlite.foreign_key_constraints' => true, 'cache.default' => 'array']);
+        DB::purge('sqlite');
+        Cache::flush();
+        Schema::create('users', function (Blueprint $table): void {
+            $table->id();
+        });
+        Schema::create('type_devices', function (Blueprint $table): void {
+            $table->id(); $table->string('nama');
+        });
+        Schema::create('ip_addresses', function (Blueprint $table): void {
+            $table->id(); $table->string('nama');
+        });
+        Schema::create('devices', function (Blueprint $table): void {
+            $table->id(); $table->string('nama'); $table->unsignedBigInteger('type_device_id');
+            $table->unsignedBigInteger('ip_address_id')->nullable();
+            $table->boolean('auto_reboot_enabled')->default(false);
+            $table->timestamp('last_auto_reboot_at')->nullable(); $table->timestamps();
+        });
+        Schema::create('device_interfaces', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('device_id'); $table->unsignedBigInteger('ip_address_id')->nullable();
+            $table->boolean('is_management')->default(false);
+        });
+        (require database_path('migrations/2024_04_02_105858_create_jobs_table.php'))->up();
+        (require database_path('migrations/2026_10_13_000000_create_fingerprint_management_tables.php'))->up();
+        (require database_path('migrations/2026_12_04_000001_create_fingerprint_fleet_tables.php'))->up();
+        DB::table('type_devices')->insert(['id' => 1, 'nama' => 'Finger Print']);
+        DB::table('ip_addresses')->insert(['id' => 1, 'nama' => '192.0.2.5']);
+        DB::table('devices')->insert(['id' => 1, 'nama' => 'Synthetic fingerprint', 'type_device_id' => 1, 'ip_address_id' => 1, 'auto_reboot_enabled' => true]);
+        $logger = Mockery::mock(ActivityLogger::class);
+        $logger->shouldReceive('log')->andReturnNull();
+        $this->app->instance(ActivityLogger::class, $logger);
+        $settings = FingerprintFleetService::normalize(['enabled' => true, 'post_reboot' => true, 'notify' => false]);
+        DB::table('fingerprint_settings')->insert(['id' => 1, 'configuration' => json_encode($settings)]);
+        $this->travelTo(now('Asia/Jakarta')->setDate(2026, 12, 4)->setTime(3, 0));
+    }
+
+    private function startRun(string $key = 'synthetic:1'): object
+    {
+        $result = app(FingerprintFleetService::class)->start('reboot', null, 'legacy', [1], null, $key);
+        $this->assertSame(1, $result['queued']);
+        return DB::table('fingerprint_fleet_items')->where('run_id', $result['id'])->first();
+    }
+
+    private function item(int $id): object
+    {
+        return DB::table('fingerprint_fleet_items')->find($id);
+    }
+
+    public function test_post_reboot_waits_for_protocol_then_verifies_clock_and_rejects_replays(): void
+    {
+        $item = $this->startRun();
+        $this->assertSame(1, DB::table('jobs')->where('queue','fingerprint')->count());
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('restart')->once()->with(Mockery::type(Device::class));
+        $service->shouldReceive('readClockDrift')->once()->andThrow(new RuntimeException('Booting'));
+        $service->shouldReceive('readClockDrift')->once()->andReturn(12);
+        $service->shouldReceive('syncClockVerified')->once()->andReturn(['before' => 12, 'after' => 1]);
+
+        (new ProcessFingerprintFleetItem($item->id, 0))->handle($service);
+        $this->assertSame('waiting', $this->item($item->id)->status);
+        $this->assertSame(1, (int) $this->item($item->id)->generation);
+        (new ProcessFingerprintFleetItem($item->id, 0))->handle($service);
+        $this->assertSame('waiting', $this->item($item->id)->status);
+
+        $this->travel(30)->seconds();
+        (new ProcessFingerprintFleetItem($item->id, 1))->handle($service);
+        $this->assertSame('waiting', $this->item($item->id)->status);
+        $this->assertSame(2, (int) $this->item($item->id)->generation);
+        $this->travel(15)->seconds();
+        (new ProcessFingerprintFleetItem($item->id, 2))->handle($service);
+        $this->assertSame('success', $this->item($item->id)->status);
+        $this->assertSame(1, (int) $this->item($item->id)->drift_after);
+        (new ProcessFingerprintFleetItem($item->id, 2))->handle($service);
+        $this->assertSame(3, DB::table('jobs')->count());
+    }
+
+    public function test_expired_post_reboot_does_not_send_clock_or_repeat_reboot(): void
+    {
+        $item = $this->startRun();
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('restart')->once();
+        $service->shouldNotReceive('readClockDrift');
+        $service->shouldNotReceive('syncClockVerified');
+        (new ProcessFingerprintFleetItem($item->id, 0))->handle($service);
+        $this->travel(301)->seconds();
+        (new ProcessFingerprintFleetItem($item->id, 1))->handle($service);
+        $this->assertSame('timeout', $this->item($item->id)->status);
+    }
+
+    public function test_reboot_uncertain_is_not_replayed_or_scheduled_again_during_cooldown(): void
+    {
+        $item = $this->startRun();
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('restart')->once()->andThrow(new RuntimeException('No ACK'));
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $this->assertSame('uncertain', $this->item($item->id)->status);
+        $result = app(FingerprintFleetService::class)->start('reboot', null, 'legacy', [1], null, 'synthetic:2');
+        $this->assertSame(0, $result['queued']);
+        $this->assertSame(1, $result['skipped']);
+    }
+
+    public function test_enqueue_failure_rolls_back_the_manifest(): void
+    {
+        Bus::shouldReceive('dispatch')->once()->andThrow(new RuntimeException('Queue insert failure'));
+        try {
+            $this->startRun();
+            $this->fail('Expected dispatch failure');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Queue insert failure', $e->getMessage());
+        }
+        $this->assertSame(0, DB::table('fingerprint_fleet_runs')->count());
+        $this->assertSame(0, DB::table('fingerprint_fleet_items')->count());
+    }
+
+    public function test_duplicate_schedule_key_does_not_enqueue_again(): void
+    {
+        $this->startRun();
+        $result = app(FingerprintFleetService::class)->start('reboot', null, 'legacy', [1], null, 'synthetic:1');
+        $this->assertSame(0, $result['queued']);
+        $this->assertSame(1, DB::table('jobs')->count());
+    }
+}

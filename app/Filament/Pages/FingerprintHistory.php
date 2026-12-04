@@ -35,7 +35,7 @@ class FingerprintHistory extends FingerprintBasePage implements HasTable
             Tables\Columns\TextColumn::make('operation')->label('Operasi')->formatStateUsing(fn ($state) => FingerprintFleetService::OPERATIONS[$state] ?? $state)->badge(),
             Tables\Columns\TextColumn::make('source')->label('Sumber')->badge(),
             Tables\Columns\TextColumn::make('actor.name')->label('Operator')->placeholder('Sistem'),
-            Tables\Columns\TextColumn::make('progress')->label('Progres')->state(fn ($r) => ($r->total_count - $r->active_count).'/'.$r->total_count),
+            Tables\Columns\TextColumn::make('progress')->label('Progres')->state(fn (FingerprintFleetRun $record) => ($record->total_count - $record->active_count).'/'.$record->total_count),
             Tables\Columns\TextColumn::make('success_count')->label('Berhasil')->color('success'),
             Tables\Columns\TextColumn::make('sent_count')->label('Reboot dikirim')->color('info'),
             Tables\Columns\TextColumn::make('error_count')->label('Bermasalah')->color('danger'),

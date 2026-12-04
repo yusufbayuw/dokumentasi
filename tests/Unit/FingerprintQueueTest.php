@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Jobs\RestartFingerprintDevice;
+use App\Jobs\ProcessFingerprintFleetItem;
 use App\Jobs\SyncFingerprintDevice;
 use App\Support\FingerprintQueue;
 use PHPUnit\Framework\TestCase;
@@ -13,6 +14,9 @@ class FingerprintQueueTest extends TestCase
     {
         $restart = new RestartFingerprintDevice(361, 1, 'bulk');
         $sync = new SyncFingerprintDevice(361, 1, 'information');
+        $fleet = new ProcessFingerprintFleetItem(1, 0);
+        $this->assertSame(FingerprintQueue::CONNECTION, $fleet->connection);
+        $this->assertSame(FingerprintQueue::NAME, $fleet->queue);
 
         $this->assertSame('fingerprint', FingerprintQueue::NAME);
         $this->assertSame('fingerprint', FingerprintQueue::CONNECTION);
