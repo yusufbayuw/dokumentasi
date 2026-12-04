@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Support\FingerprintDevice;
 use App\Support\FingerprintManagement;
 use App\Support\FingerprintQueue;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -40,7 +41,7 @@ final class FingerprintFleetService
                 'days' => [1, 2, 3, 4, 5, 6, 7], 'exclude' => [],
             ];
         }
-        return ['enabled' => false, 'post_reboot' => true, 'initial_delay' => 30,
+        return ['enabled' => false, 'post_reboot' => false, 'initial_delay' => 30,
             'probe_interval' => 15, 'max_wait' => 300, 'tolerance' => 3, 'notify' => true, 'schedules' => $schedules];
     }
 
@@ -68,14 +69,15 @@ final class FingerprintFleetService
             $incoming = $input['schedules'][$operation] ?? [];
             $schedule['enabled'] = (bool) ($incoming['enabled'] ?? false);
             $frequency = $incoming['frequency'] ?? $schedule['frequency'];
-            $schedule['frequency'] = in_array($frequency, ['daily', 'interval', 'weekly'], true) ? $frequency : 'daily';
+            $schedule['frequency'] = in_array($frequency, ['daily', 'interval'], true) ? $frequency : 'daily';
             // Reboots are never scheduled at short intervals.
             if ($operation === 'reboot' && $schedule['frequency'] === 'interval') {
                 $schedule['frequency'] = 'daily';
             }
             $time = $incoming['time'] ?? $schedule['time'];
             $schedule['time'] = is_string($time) && preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D', $time) ? $time : $schedule['time'];
-            $schedule['interval'] = max(15, min(1440, (int) ($incoming['interval'] ?? $schedule['interval'])));
+            $interval = (int) ($incoming['interval'] ?? $schedule['interval']);
+            $schedule['interval'] = in_array($interval, [15, 30, 60, 120, 240, 360, 720, 1440], true) ? $interval : $schedule['interval'];
             $schedule['days'] = array_values(array_intersect([1,2,3,4,5,6,7], array_map('intval', (array) ($incoming['days'] ?? $schedule['days']))));
             $schedule['exclude'] = array_values(array_unique(array_filter(array_map('intval', (array) ($incoming['exclude'] ?? [])), fn ($id) => $id > 0)));
         }
@@ -110,7 +112,7 @@ final class FingerprintFleetService
             return false;
         }
         if (in_array($source, ['scheduled', 'legacy'], true)) {
-            return $user === null;
+            return $user === null && ($operation !== 'reboot' || $device->auto_reboot_enabled);
         }
         if (! $user || $user->is_active === false) {
             return false;
@@ -141,12 +143,12 @@ final class FingerprintFleetService
         } else {
             abort_unless(self::isAdmin($actor), 403);
         }
-        if (config('queue.connections.'.FingerprintQueue::CONNECTION.'.driver') !== 'database') {
-            throw new RuntimeException('Operasi massal memerlukan queue database fingerprint existing.');
-        }
+        self::assertQueueDatabase();
         $config = self::settings();
         if ($postReboot !== null) {
             $config['post_reboot'] = $postReboot;
+        } elseif (in_array($source, ['scheduled', 'legacy'], true)) {
+            $config['post_reboot'] = $config['enabled'] && $config['post_reboot'];
         }
         $lock = Cache::lock('fingerprint-fleet-dispatch', 120);
         if (! $lock->get()) {
@@ -166,6 +168,14 @@ final class FingerprintFleetService
             }
             $busy = DB::table('fingerprint_fleet_items')->whereIn('device_id', $devices->modelKeys())
                 ->whereIn('status', self::ACTIVE)->pluck('device_id')->map(fn ($id) => (int) $id)->all();
+            // Keep a per-device cooldown for all reboot paths, including commands
+            // with uncertain acknowledgement; a duplicate request is never a retry.
+            $recentReboots = DB::table('fingerprint_fleet_items as i')
+                ->join('fingerprint_fleet_runs as r', 'r.id', '=', 'i.run_id')
+                ->whereIn('i.device_id', $devices->modelKeys())->where('r.operation', 'reboot')
+                ->whereIn('i.status', ['sent', 'success', 'uncertain', 'failed', 'timeout'])
+                ->where('i.updated_at', '>=', now()->subMinutes(10))
+                ->pluck('i.device_id')->map(fn ($id) => (int) $id)->all();
             if ($source === 'individual') {
                 abort_unless(self::allowed($devices->first(), $actor, $operation, $source), 403);
                 if ($operation === 'reboot' && $config['post_reboot']) {
@@ -187,19 +197,23 @@ final class FingerprintFleetService
                         $reason = 'Management IPv4 tidak valid.';
                     } elseif (in_array((int) $device->id, $busy, true)) {
                         $reason = 'Operasi lain masih aktif pada perangkat.';
+                    } elseif ($operation === 'reboot' && in_array((int) $device->id, $recentReboots, true)) {
+                        $reason = 'Reboot sebelumnya masih dalam cooldown 10 menit.';
                     }
+                    $available = now()->addSeconds($queued * 2);
                     $itemId = DB::table('fingerprint_fleet_items')->insertGetId([
                         'run_id' => $runId, 'device_id' => $device->id, 'device_name' => $device->nama,
                         'status' => $reason ? 'skipped' : 'queued', 'message' => $reason,
+                        'available_at' => $reason ? null : $available,
                         'created_at' => now(), 'updated_at' => now(),
                     ]);
                     if ($reason) {
                         $skipped++;
                         continue;
                     }
-                    // Both job records and the manifest use the same database connection.
-                    // Dispatch only after the manifest is committed.
-                    ProcessFingerprintFleetItem::dispatch($itemId)->delay(now()->addSeconds($queued * 2))->afterCommit();
+                    // Insert the database queue row within this same transaction.
+                    // A failed enqueue rolls back the item/run instead of stranding it.
+                    self::dispatchItem($itemId, 0, $available);
                     $queued++;
                 }
                 app(ActivityLogger::class)->log('fingerprint.fleet_requested', null, [], [
@@ -211,6 +225,21 @@ final class FingerprintFleetService
         } finally {
             $lock->release();
         }
+    }
+
+    public static function assertQueueDatabase(): void
+    {
+        $queue = config('queue.connections.'.FingerprintQueue::CONNECTION);
+        if (($queue['driver'] ?? null) !== 'database'
+            || ($queue['connection'] ?? config('database.default')) !== DB::connection()->getName()) {
+            throw new RuntimeException('Queue fingerprint harus memakai koneksi database aplikasi yang sama.');
+        }
+    }
+
+    public static function dispatchItem(int $id, int $generation, \DateTimeInterface $available): void
+    {
+        self::assertQueueDatabase();
+        Bus::dispatch((new ProcessFingerprintFleetItem($id, $generation))->delay($available)->beforeCommit());
     }
 
     public static function due(array $schedule, \Carbon\CarbonInterface $now): bool
@@ -231,6 +260,11 @@ final class FingerprintFleetService
         }
         $config = self::settings();
         $now = now('Asia/Jakarta');
+        // Lost queued jobs expire rather than issuing an old command hours later.
+        // The generation check makes a late delivery a no-op.
+        DB::table('fingerprint_fleet_items')->where('status', 'queued')
+            ->where('available_at', '<', now()->subHour())
+            ->update(['status' => 'failed', 'message' => 'Antrean kedaluwarsa; periksa worker fingerprint.', 'updated_at' => now()]);
         // Reconcile lost workers/dispatches without ever replaying an uncertain reboot.
         DB::table('fingerprint_fleet_items')->whereIn('status', ['running', 'syncing'])
             ->where('updated_at', '<', now()->subMinutes(5))
@@ -240,7 +274,7 @@ final class FingerprintFleetService
         // Keep the original opt-in reboot at 03:00 unless replaced by an enabled custom reboot schedule.
         $customReboot = $config['enabled'] && $config['schedules']['reboot']['enabled'];
         if (! $customReboot && $now->format('H:i') === '03:00') {
-            $this->schedule('reboot', 'legacy', $now, $config['schedules']['reboot']['exclude']);
+            $this->schedule('reboot', 'legacy', $now, []);
         }
         if (! $config['enabled']) {
             return;

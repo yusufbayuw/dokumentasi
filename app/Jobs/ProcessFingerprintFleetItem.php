@@ -27,7 +27,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
     public int $timeout = 180;
     public bool $failOnTimeout = true;
 
-    public function __construct(public int $itemId)
+    public function __construct(public int $itemId, public int $generation = 0)
     {
         $this->onConnection(FingerprintQueue::CONNECTION)->onQueue(FingerprintQueue::NAME);
     }
@@ -35,7 +35,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
     public function handle(FingerprintService $service): void
     {
         $item = DB::table('fingerprint_fleet_items')->find($this->itemId);
-        if (! $item || ! in_array($item->status, ['queued', 'waiting'], true)) {
+        if (! $item || (int) $item->generation !== $this->generation || ! in_array($item->status, ['queued', 'waiting'], true)) {
             return;
         }
         $run = DB::table('fingerprint_fleet_runs')->find($item->run_id);
@@ -46,6 +46,22 @@ class ProcessFingerprintFleetItem implements ShouldQueue
             return;
         }
         $config = FingerprintFleetService::normalize(json_decode($run->configuration, true) ?: []);
+        $current = FingerprintFleetService::settings();
+        // A setting disabled or device excluded while queued must not execute.
+        if ($run->source === 'scheduled' && (! $current['enabled']
+            || ! $current['schedules'][$run->operation]['enabled']
+            || in_array((int) $device->id, $current['schedules'][$run->operation]['exclude'], true))) {
+            $this->finish($run, $config, 'skipped', 'Jadwal dinonaktifkan atau perangkat dikecualikan.');
+            return;
+        }
+        if ($run->source === 'legacy' && $current['enabled'] && $current['schedules']['reboot']['enabled']) {
+            $this->finish($run, $config, 'skipped', 'Jadwal reboot legacy telah diganti.');
+            return;
+        }
+        if ($item->status === 'queued' && $item->available_at && now()->gt(\Illuminate\Support\Carbon::parse($item->available_at)->addHour())) {
+            $this->finish($run, $config, 'failed', 'Antrean kedaluwarsa; periksa worker fingerprint.');
+            return;
+        }
         $waiting = $item->status === 'waiting';
         if ($waiting && now()->gte(\Illuminate\Support\Carbon::parse($item->deadline_at))) {
             $this->finish($run, $config, 'timeout', 'Mesin belum siap setelah reboot.');
@@ -54,7 +70,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         $lock = Cache::lock('fingerprint-device-'.$device->id, 210);
         if (! $lock->get()) {
             if ($waiting) {
-                $this->reschedule($config['probe_interval']);
+                $this->reschedule($config['probe_interval'], 'waiting');
             } else {
                 $this->finish($run, $config, 'failed', 'Perangkat sedang digunakan operasi lain.');
             }
@@ -62,7 +78,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         }
         try {
             // Claim after lock, including replay protection against duplicate deliveries.
-            if (DB::table('fingerprint_fleet_items')->where('id', $this->itemId)->where('status', $item->status)
+            if (DB::table('fingerprint_fleet_items')->where('id', $this->itemId)->where('status', $item->status)->where('generation', $this->generation)
                 ->update(['status' => 'running', 'updated_at' => now()]) !== 1) {
                 return;
             }
@@ -78,8 +94,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
                     if (now()->gte(\Illuminate\Support\Carbon::parse($item->deadline_at))) {
                         $this->finish($run, $config, 'timeout', 'Mesin tidak merespons pembacaan waktu.');
                     } else {
-                        $this->update(['status' => 'waiting', 'message' => 'Menunggu layanan fingerprint siap.']);
-                        $this->reschedule($config['probe_interval']);
+                        $this->reschedule($config['probe_interval'], 'running', ['message' => 'Menunggu layanan fingerprint siap.']);
                     }
                     return;
                 }
@@ -103,9 +118,8 @@ class ProcessFingerprintFleetItem implements ShouldQueue
                         $device->forceFill(['last_auto_reboot_at' => now()])->saveQuietly();
                     }
                     if ($config['post_reboot']) {
-                        $this->update(['status' => 'waiting', 'deadline_at' => now()->addSeconds($config['max_wait']),
+                        $this->reschedule($config['initial_delay'], 'running', ['deadline_at' => now()->addSeconds($config['max_wait']),
                             'message' => 'Perintah dikirim; menunggu layanan fingerprint siap.']);
-                        $this->reschedule($config['initial_delay']);
                     } else {
                         $this->finish($run, $config, 'sent', 'Perintah reboot dikirim; pemulihan belum diverifikasi.');
                     }
@@ -152,14 +166,24 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         ], $fields)], ['device_id'], [...array_keys($fields), 'updated_at']);
     }
 
-    private function reschedule(int $seconds): void
+    private function reschedule(int $seconds, string $expected, array $fields = []): void
     {
-        self::dispatch($this->itemId)->delay(now()->addSeconds($seconds));
+        DB::transaction(function () use ($seconds, $expected, $fields): void {
+            $available = now()->addSeconds($seconds);
+            $next = $this->generation + 1;
+            $updated = DB::table('fingerprint_fleet_items')->where('id', $this->itemId)
+                ->where('generation', $this->generation)->where('status', $expected)
+                ->update(array_merge($fields, ['status' => 'waiting', 'generation' => $next,
+                    'available_at' => $available, 'updated_at' => now()]));
+            if ($updated === 1) {
+                FingerprintFleetService::dispatchItem($this->itemId, $next, $available);
+            }
+        });
     }
 
     private function update(array $fields): void
     {
-        DB::table('fingerprint_fleet_items')->where('id', $this->itemId)
+        DB::table('fingerprint_fleet_items')->where('id', $this->itemId)->where('generation', $this->generation)
             ->update(array_merge($fields, ['updated_at' => now()]));
     }
 
@@ -184,7 +208,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
     public function failed(Throwable $exception): void
     {
         $item = DB::table('fingerprint_fleet_items')->find($this->itemId);
-        if (! $item || ! in_array($item->status, FingerprintFleetService::ACTIVE, true)) {
+        if (! $item || (int) $item->generation !== $this->generation || ! in_array($item->status, FingerprintFleetService::ACTIVE, true)) {
             return;
         }
         $run = DB::table('fingerprint_fleet_runs')->find($item->run_id);

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Device;
 use App\Support\FingerprintDevice;
+use App\Support\FingerprintControlClient;
 use DateTimeImmutable;
 use Rats\Zkteco\Lib\ZKTeco;
 use RuntimeException;
@@ -23,17 +24,28 @@ class FingerprintService
 
         $zk = new ZKTeco(FingerprintDevice::address($device));
 
-        if ($zk->connect() !== true) {
-            throw new RuntimeException('Mesin fingerprint tidak merespons koneksi UDP.');
-        }
-
+        $connected = false;
         try {
+            // Keep the existing bulk-reader protocol, but bound its socket waits.
+            if (! socket_set_option($zk->_zkclient, SOL_SOCKET, SO_RCVTIMEO, ['sec' => 10, 'usec' => 0])
+                || ! socket_set_option($zk->_zkclient, SOL_SOCKET, SO_SNDTIMEO, ['sec' => 5, 'usec' => 0])) {
+                throw new RuntimeException('Timeout socket fingerprint tidak dapat diatur.');
+            }
+            if ($zk->connect() !== true) {
+                throw new RuntimeException('Mesin fingerprint tidak merespons koneksi UDP.');
+            }
+            $connected = true;
             return $callback($zk);
         } finally {
-            try {
-                $zk->disconnect();
-            } catch (Throwable) {
-                // The socket may already have been closed by the device.
+            if ($connected) {
+                try {
+                    $zk->disconnect();
+                } catch (Throwable) {
+                    // The socket may already have been closed by the device.
+                }
+            }
+            if ($zk->_zkclient instanceof \Socket) {
+                socket_close($zk->_zkclient);
             }
         }
     }
@@ -105,48 +117,48 @@ class FingerprintService
 
     public function syncClock(Device $device): void
     {
-        $this->withConnection($device, function (ZKTeco $zk): void {
-            if ($zk->setTime(now()->format('Y-m-d H:i:s')) === false) {
-                throw new RuntimeException('Mesin menolak perintah sinkronisasi waktu.');
-            }
-        });
+        $result = $this->syncClockVerified($device);
+        if (abs($result['after']) > 3) {
+            throw new RuntimeException('Waktu fingerprint tidak terverifikasi.');
+        }
+    }
+
+    protected function control(Device $device, callable $callback, bool $disconnect = true): mixed
+    {
+        $client = new FingerprintControlClient(FingerprintDevice::address($device));
+        $client->connect();
+        try {
+            return $callback($client);
+        } finally {
+            $client->close($disconnect);
+        }
     }
 
     public function readClockDrift(Device $device): int
     {
-        return $this->withConnection($device, fn (ZKTeco $zk): int => $this->clockDrift($zk));
+        return $this->control($device, fn (FingerprintControlClient $client): int => $this->clockDrift($client));
     }
 
     public function syncClockVerified(Device $device): array
     {
-        return $this->withConnection($device, function (ZKTeco $zk): array {
-            $before = $this->clockDrift($zk);
-            if ($zk->setTime(now('Asia/Jakarta')->format('Y-m-d H:i:s')) === false) {
-                throw new RuntimeException('Mesin menolak sinkronisasi waktu.');
-            }
-            return ['before' => $before, 'after' => $this->clockDrift($zk)];
+        return $this->control($device, function (FingerprintControlClient $client): array {
+            $before = $this->clockDrift($client); // Also verifies the protocol is ready before writing.
+            $client->writeTime(now('Asia/Jakarta'));
+            return ['before' => $before, 'after' => $this->clockDrift($client)];
         });
     }
 
-    private function clockDrift(ZKTeco $zk): int
+    private function clockDrift(FingerprintControlClient $client): int
     {
         $start = now()->timestamp;
-        $raw = $zk->getTime();
+        $time = $client->readTime();
         $end = now()->timestamp;
-        $time = is_string($raw) ? DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', trim($raw), new \DateTimeZone('Asia/Jakarta')) : false;
-        if (! $time || $time->format('Y-m-d H:i:s') !== trim($raw)) {
-            throw new RuntimeException('Waktu fingerprint tidak dapat dibaca.');
-        }
         return $time->getTimestamp() - (int) round(($start + $end) / 2);
     }
 
     public function restart(Device $device): void
     {
-        $this->withConnection($device, function (ZKTeco $zk): void {
-            if ($zk->restart() === false) {
-                throw new RuntimeException('Perintah reboot tidak terkonfirmasi.');
-            }
-        });
+        $this->control($device, fn (FingerprintControlClient $client) => $client->restart(), false);
     }
 
     /** Never retain or show password, card number or biometric templates. */

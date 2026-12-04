@@ -43,7 +43,7 @@ class SyncFingerprintDevice implements ShouldQueue
         $user = User::find($this->requestedBy);
 
         // Recheck permissions when the queued action actually executes.
-        if (! FingerprintDevice::isSupported($device) || ! $user || ! ($user->hasRole('super_admin') || $user->can('update_device'))) {
+        if (! FingerprintDevice::isSupported($device) || ! $user || $user->is_active === false || ! ($user->hasRole('super_admin') || $user->can('update_device'))) {
             throw new RuntimeException('Hak akses fingerprint sudah tidak berlaku.');
         }
 
@@ -63,6 +63,11 @@ class SyncFingerprintDevice implements ShouldQueue
         }
 
         try {
+            if (\Illuminate\Support\Facades\Schema::hasTable('fingerprint_fleet_items')
+                && DB::table('fingerprint_fleet_items')->where('device_id', $device->id)
+                    ->whereIn('status', \App\Services\FingerprintFleetService::ACTIVE)->exists()) {
+                throw new RuntimeException('Operasi fleet aktif pada perangkat ini.');
+            }
             $runId = DB::table('fingerprint_sync_runs')->insertGetId([
                 'device_id' => $device->id,
                 'requested_by' => $user->id,

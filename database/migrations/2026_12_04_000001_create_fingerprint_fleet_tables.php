@@ -28,6 +28,8 @@ return new class extends Migration {
             $table->string('device_name');
             $table->string('status', 24)->default('queued');
             $table->unsignedInteger('records')->default(0);
+            $table->unsignedInteger('generation')->default(0);
+            $table->timestamp('available_at')->nullable();
             $table->integer('drift_before')->nullable();
             $table->integer('drift_after')->nullable();
             $table->timestamp('deadline_at')->nullable();

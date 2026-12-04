@@ -34,6 +34,7 @@ class AdminPanelProvider extends PanelProvider
             ->path('app')
             ->login(Login::class)
             ->darkMode(true)
+            ->databaseNotifications()
             ->brandName('Dokumentasi ICT YTB')
             ->brandLogo(asset('images/brand.png'))
             ->brandLogoHeight('4rem')

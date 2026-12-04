@@ -10,16 +10,15 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Log;
-use Rats\Zkteco\Lib\ZKTeco;
 use Throwable;
 
 class RestartFingerprintDevice implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public int $tries = 2;
+    public int $tries = 1;
     public int $timeout = 20;
+    public bool $failOnTimeout = true;
 
     public function __construct(
         public int $deviceId,
@@ -30,78 +29,34 @@ class RestartFingerprintDevice implements ShouldQueue
             ->onQueue(FingerprintQueue::NAME);
     }
 
+    /**
+     * Compatibility for pre-deployment queue payloads only.
+     * New UI and scheduler use FingerprintFleetService. Never repeat an
+     * old job whose earlier delivery might already have sent a reboot.
+     */
     public function handle(): void
     {
-        $device = Device::query()
-            ->with(['ip', 'type', 'managementInterface.ipAddress'])
-            ->find($this->deviceId);
-
-        if (! $device) {
+        if ($this->attempts() > 1) {
+            throw new \RuntimeException('Reboot lama tidak boleh diulang tanpa verifikasi.');
+        }
+        $device = Device::with(['type', 'ip', 'managementInterface.ipAddress'])->find($this->deviceId);
+        if (! $device || ! \App\Support\FingerprintDevice::isSupported($device)) {
             return;
         }
-
-        $typeName = strtolower((string) $device->type?->nama);
-
-        if (! str_contains($typeName, 'finger')) {
-            Log::warning('Reboot fingerprint dibatalkan karena tipe perangkat tidak sesuai.', [
-                'device_id' => $device->id,
-                'source' => $this->source,
-            ]);
-
-            return;
-        }
-
-        $ip = $device->ip?->nama
-            ?? $device->managementInterface?->ipAddress?->nama;
-
-        if (! $ip || filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
-            Log::warning('Reboot fingerprint dibatalkan karena management IPv4 tidak valid.', [
-                'device_id' => $device->id,
-                'ip_address' => $ip,
-                'source' => $this->source,
-            ]);
-
-            return;
-        }
-
-        try {
-            $zk = new ZKTeco($ip);
-
-            if ($zk->connect() === false) {
-                throw new \RuntimeException('Tidak dapat terhubung ke perangkat fingerprint.');
+        $actor = $this->requestedBy ? \App\Models\User::find($this->requestedBy) : null;
+        $fleet = app(\App\Services\FingerprintFleetService::class);
+        if ($this->source === 'scheduled') {
+            if ($this->requestedBy !== null || ! $device->auto_reboot_enabled) {
+                return;
             }
-
-            $zk->restart();
-
-            if ($this->source === 'scheduled') {
-                $device->forceFill(['last_auto_reboot_at' => now()])->saveQuietly();
+            $fleet->start('reboot', null, 'legacy', [$device->id], false,
+                'legacy-queue:'.$device->id.':'.now('Asia/Jakarta')->format('Ymd'));
+        } else {
+            if (! $actor || ! \App\Services\FingerprintFleetService::allowed($device, $actor, 'reboot', 'individual')
+                || ($this->source === 'bulk' && ! \App\Services\FingerprintFleetService::isAdmin($actor))) {
+                throw new \RuntimeException('Hak reboot lama tidak berlaku.');
             }
-
-            app(ActivityLogger::class)->log(
-                'device.reboot',
-                $device,
-                [],
-                ['ip_address' => $ip, 'source' => $this->source],
-                'Perintah reboot fingerprint dikirim.',
-                $this->requestedBy,
-            );
-
-            Log::notice('Perintah reboot fingerprint berhasil dikirim.', [
-                'device_id' => $device->id,
-                'ip_address' => $ip,
-                'source' => $this->source,
-                'requested_by' => $this->requestedBy,
-            ]);
-        } catch (Throwable $exception) {
-            Log::error('Reboot perangkat fingerprint gagal.', [
-                'device_id' => $device->id,
-                'ip_address' => $ip,
-                'source' => $this->source,
-                'requested_by' => $this->requestedBy,
-                'error' => $exception->getMessage(),
-            ]);
-
-            throw $exception;
+            $fleet->start('reboot', $actor, 'individual', [$device->id], false);
         }
     }
 
