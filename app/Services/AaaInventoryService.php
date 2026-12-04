@@ -174,7 +174,7 @@ final class AaaInventoryService
                 foreach (array_chunk($rows, 200) as $chunk) {
                     DB::table('aaa_inventory_entries')->insert(array_map(fn ($row)=>[
                         'category'=>$row['category'],'external_key'=>$row['external_key'],'name'=>$row['name'],
-                        'profile'=>$row['profile'],'disabled'=>$row['disabled'],
+                        'profile'=>$row['profile'],'disabled'=>$row['disabled'],'rate_limit'=>$row['rate_limit'] ?? null,
                         'aaa_backend_id'=>$backend->id,'created_at'=>now(),'updated_at'=>now(),
                     ], $chunk));
                 }
