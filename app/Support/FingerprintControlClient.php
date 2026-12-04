@@ -42,6 +42,9 @@ class FingerprintControlClient
 
     public function connect(): void
     {
+        if ($this->socket !== null) {
+            throw new RuntimeException('Sesi fingerprint masih terbuka.');
+        }
         if (! extension_loaded('sockets')) {
             throw new FingerprintProtocolException('CONNECT', 'local_error', 'Ekstensi PHP sockets belum aktif.');
         }

@@ -24,6 +24,7 @@ final class FingerprintConnectionSettings
     public function formData(Device $device, User $actor): array
     {
         abort_unless(self::canManage($device, $actor), 403);
+        $device->unsetRelation('fingerprintConnectionProfile');
         return ['port' => FingerprintDevice::port($device), 'new_comm_key' => null, 'clear_comm_key' => false];
     }
 
@@ -82,6 +83,7 @@ final class FingerprintConnectionSettings
                     ['port' => $port, 'key_configured' => $clear ? false : ($key !== null || $hadKey)],
                     'Konfigurasi koneksi fingerprint diperbarui.', $actor->id);
             });
+            $device->unsetRelation('fingerprintConnectionProfile');
         } finally {
             $lock->release();
         }
