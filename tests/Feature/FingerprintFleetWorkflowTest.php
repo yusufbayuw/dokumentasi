@@ -79,7 +79,7 @@ class FingerprintFleetWorkflowTest extends TestCase
         $service->shouldReceive('restart')->once()->with(Mockery::type(Device::class));
         $service->shouldReceive('readClockDrift')->once()->andThrow(new RuntimeException('Booting'));
         $service->shouldReceive('readClockDrift')->once()->andReturn(12);
-        $service->shouldReceive('syncClockVerified')->once()->andReturn(['before' => 12, 'after' => 1]);
+        $service->shouldReceive('syncClockVerified')->once()->andReturn(['before' => 12, 'after' => 1, 'corrected' => true]);
 
         (new ProcessFingerprintFleetItem($item->id, 0))->handle($service);
         $this->assertSame('waiting', $this->item($item->id)->status);
@@ -273,5 +273,100 @@ class FingerprintFleetWorkflowTest extends TestCase
         $this->assertSame('authorized', $snapshot->protocol_state);
         $this->assertSame(0, (int) $snapshot->clock_ready);
         $this->assertStringContainsString('Reply ID', $snapshot->clock_error);
+    }
+
+    public function test_smart_clock_run_records_no_change_when_within_tolerance(): void
+    {
+        $item = $this->startProbe('clock');
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('syncClockVerified')->once()->with(Mockery::type(Device::class), null, 3)
+            ->andReturn(['before' => -2, 'after' => -2, 'corrected' => false]);
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $result = $this->item($item->id);
+        $this->assertSame('success', $result->status);
+        $this->assertSame(0, (int) $result->records);
+        $this->assertStringContainsString('tidak ada penulisan', $result->message);
+    }
+
+    public function test_failed_readback_is_recorded_as_failure_not_success(): void
+    {
+        $item = $this->startProbe('clock');
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('syncClockVerified')->once()->andReturn(['before' => 20, 'after' => 12, 'corrected' => true]);
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $result = $this->item($item->id);
+        $this->assertSame('failed', $result->status);
+        $this->assertSame(12, (int) $result->drift_after);
+        $this->assertSame(1, (int) $result->records);
+        $this->assertStringContainsString('Tidak ada penulisan ulang otomatis', $result->message);
+    }
+
+    public function test_untrusted_reference_preserves_network_state_and_marks_clock_untrusted(): void
+    {
+        $item = $this->startProbe('clock');
+        DB::table('fingerprint_device_snapshots')->insert([
+            'device_id' => 1, 'protocol_ok' => true, 'protocol_state' => 'authorized',
+            'protocol_checked_at' => now(), 'clock_ready' => true, 'clock_probe_at' => now(),
+            'time_drift_seconds' => 1, 'clock_checked_at' => now(),
+        ]);
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('syncClockVerified')->once()
+            ->andThrow(new \App\Support\ServerClockUntrusted('NTP server: synthetic unsynchronized'));
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $snapshot = DB::table('fingerprint_device_snapshots')->first();
+        $this->assertSame('failed', $this->item($item->id)->status);
+        $this->assertSame('authorized', $snapshot->protocol_state);
+        $this->assertNull($snapshot->clock_ready);
+        $this->assertSame(1, (int) $snapshot->time_drift_seconds);
+        $this->assertStringStartsWith('NTP server: ', $snapshot->clock_error);
+    }
+
+    public function test_connection_recovery_enqueues_one_existing_clock_job_and_no_reboot(): void
+    {
+        $item = $this->startProbe('connection');
+        $settings = FingerprintFleetService::normalize(['enabled' => true, 'notify' => false,
+            'schedules' => ['connection' => ['enabled' => true], 'clock' => ['enabled' => true]]]);
+        DB::table('fingerprint_settings')->where('id', 1)->update(['configuration' => json_encode($settings)]);
+        DB::table('fingerprint_device_snapshots')->insert([
+            'device_id' => 1, 'protocol_ok' => false, 'protocol_state' => 'no_response',
+            'protocol_checked_at' => now()->subMinutes(15),
+        ]);
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('checkConnection')->once();
+        $service->shouldNotReceive('restart');
+        $service->shouldNotReceive('syncClockVerified');
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $this->assertSame('success', $this->item($item->id)->status);
+        $run = DB::table('fingerprint_fleet_runs')->where('schedule_key', 'clock-recovery:'.$item->id)->first();
+        $this->assertNotNull($run);
+        $this->assertSame('clock', $run->operation);
+        $this->assertSame(1, DB::table('fingerprint_fleet_items')->where('run_id', $run->id)->where('status','queued')->count());
+        $this->assertSame(2, DB::table('jobs')->count());
+
+        // Disabling recovery after enqueue also prevents execution.
+        $settings['clock_on_reconnect'] = false;
+        DB::table('fingerprint_settings')->where('id', 1)->update(['configuration' => json_encode($settings)]);
+        $recovery = DB::table('fingerprint_fleet_items')->where('run_id', $run->id)->first();
+        (new ProcessFingerprintFleetItem($recovery->id))->handle($service);
+        $this->assertSame('skipped', $this->item($recovery->id)->status);
+    }
+
+    public function test_recovery_respects_clock_schedule_exclusion(): void
+    {
+        $item = $this->startProbe('connection');
+        $settings = FingerprintFleetService::normalize(['enabled' => true, 'notify' => false,
+            'schedules' => ['connection' => ['enabled' => true], 'clock' => ['enabled' => true, 'exclude' => [1]]]]);
+        DB::table('fingerprint_settings')->where('id', 1)->update(['configuration' => json_encode($settings)]);
+        DB::table('fingerprint_device_snapshots')->insert([
+            'device_id' => 1, 'protocol_ok' => false, 'protocol_state' => 'no_response',
+            'protocol_checked_at' => now()->subMinutes(15),
+        ]);
+        $service = Mockery::mock(FingerprintService::class);
+        $service->shouldReceive('checkConnection')->once();
+        $service->shouldNotReceive('syncClockVerified');
+        (new ProcessFingerprintFleetItem($item->id))->handle($service);
+        $this->assertSame(1, DB::table('fingerprint_fleet_runs')->count());
+        $this->assertSame(1, DB::table('jobs')->count());
     }
 }

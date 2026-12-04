@@ -32,6 +32,9 @@ final class FingerprintHealth
 
     public static function clockStatus(?FingerprintDeviceSnapshot $snapshot, int $freshness): string
     {
+        if ($snapshot?->clock_probe_at && $snapshot->clock_ready === null && str_starts_with((string) $snapshot->clock_error, 'NTP server: ')) {
+            return $snapshot->clock_probe_at->lt(now()->subMinutes($freshness)) ? 'stale' : 'untrusted';
+        }
         if (! $snapshot || $snapshot->clock_ready === null || ! $snapshot->clock_probe_at) {
             return 'unknown';
         }

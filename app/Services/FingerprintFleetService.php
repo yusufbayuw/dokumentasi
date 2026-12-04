@@ -35,13 +35,13 @@ final class FingerprintFleetService
         $schedules = [];
         foreach (self::OPERATIONS as $operation => $label) {
             $schedules[$operation] = [
-                'enabled' => false, 'frequency' => in_array($operation, ['connection', 'drift']) ? 'interval' : 'daily',
+                'enabled' => false, 'frequency' => in_array($operation, ['connection', 'drift', 'clock']) ? 'interval' : 'daily',
                 'time' => match ($operation) {'reboot' => '03:00', 'clock' => '04:00', 'attendance' => '22:00', 'users' => '23:00', default => '01:00'},
-                'interval' => $operation === 'connection' ? 15 : 60,
+                'interval' => in_array($operation, ['connection', 'clock'], true) ? 15 : 60,
                 'days' => [1, 2, 3, 4, 5, 6, 7], 'exclude' => [],
             ];
         }
-        return ['enabled' => false, 'post_reboot' => false, 'initial_delay' => 30,
+        return ['enabled' => false, 'post_reboot' => false, 'clock_on_reconnect' => true, 'initial_delay' => 30,
             'probe_interval' => 15, 'max_wait' => 300, 'tolerance' => 3, 'notify' => true, 'schedules' => $schedules];
     }
 
@@ -58,7 +58,7 @@ final class FingerprintFleetService
     public static function normalize(array $input): array
     {
         $result = self::defaults();
-        foreach (['enabled', 'post_reboot', 'notify'] as $key) {
+        foreach (['enabled', 'post_reboot', 'clock_on_reconnect', 'notify'] as $key) {
             $result[$key] = (bool) ($input[$key] ?? $result[$key]);
         }
         foreach (['initial_delay' => [10, 120], 'probe_interval' => [10, 120], 'max_wait' => [60, 900], 'tolerance' => [1, 30]] as $key => [$min, $max]) {
@@ -317,6 +317,30 @@ final class FingerprintFleetService
         }
     }
 
+    public static function clockRecoveryEnabled(array $settings, int $deviceId, \Carbon\CarbonInterface $now): bool
+    {
+        $clock = $settings['schedules']['clock'];
+        return $settings['enabled'] && $settings['clock_on_reconnect'] && $clock['enabled']
+            && in_array($now->dayOfWeekIso, $clock['days'], true)
+            && ! in_array($deviceId, $clock['exclude'], true);
+    }
+
+    /** Called only after an authorized CONNECT replaces a known failed state. */
+    public function requestClockRecovery(int $deviceId, int $connectionItemId): void
+    {
+        if (! self::clockRecoveryEnabled(self::settings(), $deviceId, now('Asia/Jakarta'))) {
+            return;
+        }
+        try {
+            // Same clock operation, permissions, manifest, endpoint validation,
+            // queue and busy checks as the periodic schedule. Idempotent per probe.
+            $this->start('clock', null, 'scheduled', [$deviceId], null, 'clock-recovery:'.$connectionItemId);
+        } catch (Throwable $e) {
+            Log::warning('Pemulihan sinkronisasi waktu tidak dapat diantrikan; jadwal berikutnya tetap berlaku.',
+                ['device_id' => $deviceId, 'item_id' => $connectionItemId]);
+        }
+    }
+
     private function expireItems(): void
     {
         $rules = [
@@ -356,7 +380,8 @@ final class FingerprintFleetService
                     $detail = (string) ($item?->message ?? '');
                     // Protocol diagnostics contain only numeric header fields, not keys or payload.
                     // Do not echo arbitrary database/exception text into notifications.
-                    $detail = str_starts_with($detail, 'ZK ') ? ' — '.$detail : ' — lihat Keterangan pada Riwayat.';
+                    $detail = (str_starts_with($detail, 'ZK ') || str_starts_with($detail, 'NTP server: '))
+                        ? ' — '.$detail : ' — lihat Keterangan pada Riwayat.';
                     \Filament\Notifications\Notification::make()->title('Operasi fingerprint bermasalah')
                         ->body(e('Run #'.$run->id.' / item #'.$itemId.' / '.($item?->device_name ?? 'Perangkat').': '.$status.$detail))
                         ->danger()->sendToDatabase($recipient);
