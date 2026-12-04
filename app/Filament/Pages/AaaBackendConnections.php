@@ -5,6 +5,8 @@ namespace App\Filament\Pages;
 use App\Models\AaaBackend;
 use App\Models\Device;
 use App\Services\AaaInventoryService;
+use App\Services\AaaLocalChangeService;
+use App\Support\AaaLocalPolicy;
 use App\Support\AaaEndpoint;
 use App\Support\AaaInventoryException;
 use Filament\Actions\Action;
@@ -76,7 +78,7 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
     public function table(Table $table): Table
     {
         abort_unless(static::canAccess(), 403);
-        return $table->query(AaaBackend::query()->with('device')->select([
+        return $table->query(AaaBackend::query()->with(['device','localWriter:aaa_backend_id,username,enabled'])->select([
                 'id','device_id','name','mode','endpoint_key','username','enabled','last_status','last_success_at','created_at','updated_at',
             ]))
             ->columns([
@@ -85,6 +87,9 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                 Tables\Columns\TextColumn::make('device.nama')->label('CMDB')->placeholder('—'),
                 Tables\Columns\TextColumn::make('endpoint_key')->label('Endpoint')->searchable(),
                 Tables\Columns\IconColumn::make('enabled')->label('Aktif')->boolean(),
+                Tables\Columns\TextColumn::make('writer_state')->label('Provisioning lokal')->badge()
+                    ->state(fn (AaaBackend $record)=>$record->mode !== 'mikrotik_local' ? '—' : (AaaLocalPolicy::configured($record,auth()->user()) && $record->localWriter?->enabled ? 'Aktif' : 'Read-only'))
+                    ->color(fn ($state)=>$state==='Aktif'?'warning':'gray'),
                 Tables\Columns\TextColumn::make('last_status')->label('Refresh terakhir')->badge()->placeholder('Belum diuji')
                     ->color(fn ($state)=>match($state){'success'=>'success','failed'=>'danger','queued','running'=>'info',default=>'gray'}),
                 Tables\Columns\TextColumn::make('last_success_at')->label('Snapshot terverifikasi')->dateTime('d/m/Y H:i')->placeholder('Belum ada'),
@@ -111,6 +116,29 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                             $action->halt();
                         } catch (Throwable $e) {
                             Notification::make()->title('Pengaturan tidak dapat disimpan')->danger()->send();
+                            $action->halt();
+                        }
+                    }),
+                Tables\Actions\Action::make('configureWriter')->label('Akun Layanan Write')->icon('heroicon-o-lock-closed')->color('warning')
+                    ->visible(fn(AaaBackend $record)=>AaaLocalPolicy::configured($record,auth()->user()))
+                    ->modalDescription('Akun layanan terpisah untuk provisioning lokal. Tidak boleh memakai admin atau akun inventory. Aktifkan hanya setelah uji staging.')
+                    ->fillForm(fn(AaaBackend $record)=>['username'=>$record->localWriter?->username,'enabled'=>$record->localWriter?->enabled??false,'new_password'=>null])
+                    ->form(fn(AaaBackend $record)=>[
+                        TextInput::make('username')->label('Username akun write')->required()->maxLength(191),
+                        TextInput::make('new_password')->label('Password akun write')->password()->autocomplete('new-password')->maxLength(1024)
+                            ->required($record->localWriter===null)->helperText('Kosongkan untuk mempertahankan password lama.'),
+                        Toggle::make('enabled')->label('Aktifkan provisioning lokal')->default(false),
+                    ])
+                    ->action(function(AaaBackend $record,array $data,Tables\Actions\Action $action): void {
+                        abort_unless(static::canAccess(),403);
+                        try {
+                            app(AaaLocalChangeService::class)->configureWriter(auth()->user(),$record->id,$data);
+                            Notification::make()->title('Konfigurasi writer tersimpan')->success()->send();
+                        } catch(AaaInventoryException $e) {
+                            Notification::make()->title('Konfigurasi tidak tersimpan')->body(e($e->getMessage()))->warning()->send();
+                            $action->halt();
+                        } catch(Throwable $e) {
+                            Notification::make()->title('Konfigurasi tidak dapat disimpan')->danger()->send();
                             $action->halt();
                         }
                     }),
