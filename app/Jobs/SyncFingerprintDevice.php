@@ -43,7 +43,7 @@ class SyncFingerprintDevice implements ShouldQueue
         $user = User::find($this->requestedBy);
 
         // Recheck permissions when the queued action actually executes.
-        if (! FingerprintDevice::isSupported($device) || ! $user || ! ($user->hasRole('super_admin') || $user->can('update_device'))) {
+        if (! FingerprintDevice::isSupported($device) || ! $user || $user->is_active === false || ! ($user->hasRole('super_admin') || $user->can('update_device'))) {
             throw new RuntimeException('Hak akses fingerprint sudah tidak berlaku.');
         }
 
@@ -63,6 +63,11 @@ class SyncFingerprintDevice implements ShouldQueue
         }
 
         try {
+            if (\Illuminate\Support\Facades\Schema::hasTable('fingerprint_fleet_items')
+                && DB::table('fingerprint_fleet_items')->where('device_id', $device->id)
+                    ->whereIn('status', \App\Services\FingerprintFleetService::ACTIVE)->exists()) {
+                throw new RuntimeException('Operasi fleet aktif pada perangkat ini.');
+            }
             $runId = DB::table('fingerprint_sync_runs')->insertGetId([
                 'device_id' => $device->id,
                 'requested_by' => $user->id,
@@ -73,12 +78,7 @@ class SyncFingerprintDevice implements ShouldQueue
             ]);
 
             try {
-                $count = match ($this->operation) {
-                    'information' => $this->saveInformation($device, $service),
-                    'users' => $this->saveUsers($device, $service),
-                    'attendance' => $this->saveAttendance($device, $service),
-                    'clock' => $this->setClock($device, $service),
-                };
+                $count = $this->perform($device, $service);
 
                 DB::table('fingerprint_sync_runs')->where('id', $runId)->update([
                     'status' => 'success',
@@ -96,6 +96,18 @@ class SyncFingerprintDevice implements ShouldQueue
         } finally {
             $lock->release();
         }
+    }
+
+    /** Internal reuse by the authorized fleet job; not a Livewire action. */
+    public function perform(Device $device, FingerprintService $service): int
+    {
+        return match ($this->operation) {
+            'information' => $this->saveInformation($device, $service),
+            'users' => $this->saveUsers($device, $service),
+            'attendance' => $this->saveAttendance($device, $service),
+            'clock' => $this->setClock($device, $service),
+            default => throw new RuntimeException('Operasi fingerprint tidak dikenal.'),
+        };
     }
 
     private function saveInformation(Device $device, FingerprintService $service): int

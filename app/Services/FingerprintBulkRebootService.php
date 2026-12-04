@@ -2,15 +2,10 @@
 
 namespace App\Services;
 
-use App\Jobs\RestartFingerprintDevice;
 use App\Models\Device;
 use App\Models\User;
 use App\Support\FingerprintDevice;
-use App\Support\FingerprintQueue;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Log;
 use RuntimeException;
-use Throwable;
 
 class FingerprintBulkRebootService
 {
@@ -92,85 +87,10 @@ class FingerprintBulkRebootService
     public function enqueue(User $actor): array
     {
         abort_unless(self::canRequest($actor), 403);
-
-        $connection = FingerprintQueue::CONNECTION;
-        $driver = config("queue.connections.{$connection}.driver");
-
-        if (! in_array($driver, ['database', 'redis', 'sqs', 'beanstalkd'], true)) {
-            throw new RuntimeException('Reboot All membutuhkan koneksi fingerprint dengan queue driver asinkron.');
-        }
-
-        $lock = Cache::lock('fingerprint-reboot-all:dispatch', 120);
-
-        if (! $lock->get()) {
-            throw new RuntimeException('Permintaan Reboot All lainnya sedang diproses.');
-        }
-
-        try {
-            $plan = $this->plan();
-
-            if ($plan['eligible'] === 0) {
-                throw new RuntimeException('Tidak ada mesin fingerprint dengan alamat IPv4 management yang valid.');
-            }
-
-            // Also block repeat clicks while previously scheduled jobs are pending.
-            $cooldownSeconds = self::delaySeconds($plan['eligible'] - 1) + 600;
-
-            if (! Cache::add('fingerprint-reboot-all:pending', $actor->getKey(), now()->addSeconds($cooldownSeconds))) {
-                throw new RuntimeException('Reboot All sudah dijadwalkan. Tunggu hingga rangkaian sebelumnya selesai.');
-            }
-
-            $queued = 0;
-
-            try {
-                app(ActivityLogger::class)->log(
-                    'device.fingerprint_reboot_all_requested',
-                    null,
-                    [],
-                    [
-                        'eligible' => $plan['eligible'],
-                        'skipped' => $plan['skipped'],
-                        'spacing_seconds' => self::SPACING_SECONDS,
-                    ],
-                    'Penjadwalan Reboot All fingerprint dimulai.',
-                    (int) $actor->getKey(),
-                );
-
-                foreach ($plan['ids'] as $deviceId) {
-                    RestartFingerprintDevice::dispatch(
-                        $deviceId,
-                        (int) $actor->getKey(),
-                        'bulk',
-                    )->onQueue(FingerprintQueue::NAME)
-                        ->delay(now()->addSeconds(self::delaySeconds($queued)));
-
-                    $queued++;
-                }
-            } catch (Throwable $exception) {
-                // Keep the cooldown if there was a partial dispatch, to avoid
-                // silently scheduling duplicate reboot commands.
-                if ($queued === 0) {
-                    Cache::forget('fingerprint-reboot-all:pending');
-                }
-
-                Log::error('Sebagian atau seluruh pekerjaan Reboot All gagal diantrikan.', [
-                    'requested_by' => $actor->getKey(),
-                    'queued' => $queued,
-                    'expected' => $plan['eligible'],
-                    'error' => $exception->getMessage(),
-                ]);
-
-                throw $exception;
-            }
-
-            return [
-                'total' => $plan['total'],
-                'queued' => $queued,
-                'skipped' => $plan['skipped'],
-                'last_delay_seconds' => self::delaySeconds($queued - 1),
-            ];
-        } finally {
-            $lock->release();
-        }
+        $result = app(FingerprintFleetService::class)->start('reboot', $actor);
+        return $result + [
+            'total' => $result['queued'] + $result['skipped'],
+            'last_delay_seconds' => self::delaySeconds($result['queued'] - 1),
+        ];
     }
 }

@@ -8,9 +8,6 @@ use App\Jobs\DispatchSnmpPolling;
 use App\Jobs\AnalyzeNetworkIncidents;
 use App\Jobs\BuildNetworkSlaDaily;
 use Illuminate\Support\Facades\DB;
-use App\Jobs\RestartFingerprintDevice;
-use App\Support\FingerprintQueue;
-use App\Models\Device;
 use App\Models\DeviceMonitoringCheck;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
@@ -93,26 +90,12 @@ class Kernel extends ConsoleKernel
             ->withoutOverlapping(30)
             ->when(fn (): bool => (bool) config('network_quality.enabled', false));
 
-        $schedule->call(function (): void {
-            Device::query()
-                ->where('auto_reboot_enabled', true)
-                ->whereHas('type', fn ($query) => $query->where('nama', 'like', '%Finger%'))
-                ->where(function ($query): void {
-                    $query->whereNotNull('ip_address_id')
-                        ->orWhereHas('interfaces', fn ($interfaceQuery) => $interfaceQuery
-                            ->where('is_management', true)
-                            ->whereNotNull('ip_address_id'));
-                })
-                ->pluck('id')
-                ->each(fn (int $deviceId) => RestartFingerprintDevice::dispatch(
-                    $deviceId,
-                    null,
-                    'scheduled',
-                )->onQueue(FingerprintQueue::NAME));
-        })
-            ->name('restart-opted-in-fingerprint-devices')
-            ->dailyAt('03:00')
-            ->withoutOverlapping(30);
+        // Replaces the old 03:00 dispatcher; the service preserves legacy opt-in
+        // while allowing an explicitly enabled custom reboot schedule.
+        $schedule->call(fn () => app(\App\Services\FingerprintFleetService::class)->tick())
+            ->name('schedule-fingerprint-fleet')
+            ->everyMinute()
+            ->withoutOverlapping(5);
 
         $schedule->call(function (): void {
             $retentionDays = max(7, (int) config('cmdb.monitoring.history_retention_days', 90));
