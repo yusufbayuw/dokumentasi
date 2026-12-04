@@ -184,7 +184,7 @@ final class FingerprintFleetService
                     abort_unless(FingerprintManagement::canSetClock($devices->first(), $actor), 403);
                 }
             }
-            return DB::transaction(function () use ($operation, $actor, $source, $scheduleKey, $config, $devices, $busy): array {
+            return DB::transaction(function () use ($operation, $actor, $source, $scheduleKey, $config, $devices, $busy, $recentReboots): array {
                 $runId = DB::table('fingerprint_fleet_runs')->insertGetId([
                     'requested_by' => $actor?->id, 'source' => $source, 'operation' => $operation,
                     'schedule_key' => $scheduleKey, 'configuration' => json_encode($config, JSON_THROW_ON_ERROR),
