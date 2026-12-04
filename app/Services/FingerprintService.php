@@ -112,6 +112,43 @@ class FingerprintService
         });
     }
 
+    public function readClockDrift(Device $device): int
+    {
+        return $this->withConnection($device, fn (ZKTeco $zk): int => $this->clockDrift($zk));
+    }
+
+    public function syncClockVerified(Device $device): array
+    {
+        return $this->withConnection($device, function (ZKTeco $zk): array {
+            $before = $this->clockDrift($zk);
+            if ($zk->setTime(now('Asia/Jakarta')->format('Y-m-d H:i:s')) === false) {
+                throw new RuntimeException('Mesin menolak sinkronisasi waktu.');
+            }
+            return ['before' => $before, 'after' => $this->clockDrift($zk)];
+        });
+    }
+
+    private function clockDrift(ZKTeco $zk): int
+    {
+        $start = now()->timestamp;
+        $raw = $zk->getTime();
+        $end = now()->timestamp;
+        $time = is_string($raw) ? DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', trim($raw), new \DateTimeZone('Asia/Jakarta')) : false;
+        if (! $time || $time->format('Y-m-d H:i:s') !== trim($raw)) {
+            throw new RuntimeException('Waktu fingerprint tidak dapat dibaca.');
+        }
+        return $time->getTimestamp() - (int) round(($start + $end) / 2);
+    }
+
+    public function restart(Device $device): void
+    {
+        $this->withConnection($device, function (ZKTeco $zk): void {
+            if ($zk->restart() === false) {
+                throw new RuntimeException('Perintah reboot tidak terkonfirmasi.');
+            }
+        });
+    }
+
     /** Never retain or show password, card number or biometric templates. */
     public static function safeUser(mixed $raw): ?array
     {

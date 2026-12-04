@@ -73,12 +73,7 @@ class SyncFingerprintDevice implements ShouldQueue
             ]);
 
             try {
-                $count = match ($this->operation) {
-                    'information' => $this->saveInformation($device, $service),
-                    'users' => $this->saveUsers($device, $service),
-                    'attendance' => $this->saveAttendance($device, $service),
-                    'clock' => $this->setClock($device, $service),
-                };
+                $count = $this->perform($device, $service);
 
                 DB::table('fingerprint_sync_runs')->where('id', $runId)->update([
                     'status' => 'success',
@@ -96,6 +91,18 @@ class SyncFingerprintDevice implements ShouldQueue
         } finally {
             $lock->release();
         }
+    }
+
+    /** Internal reuse by the authorized fleet job; not a Livewire action. */
+    public function perform(Device $device, FingerprintService $service): int
+    {
+        return match ($this->operation) {
+            'information' => $this->saveInformation($device, $service),
+            'users' => $this->saveUsers($device, $service),
+            'attendance' => $this->saveAttendance($device, $service),
+            'clock' => $this->setClock($device, $service),
+            default => throw new RuntimeException('Operasi fingerprint tidak dikenal.'),
+        };
     }
 
     private function saveInformation(Device $device, FingerprintService $service): int
