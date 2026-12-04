@@ -50,7 +50,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         }
         $config = FingerprintFleetService::normalize(json_decode($run->configuration, true) ?: []);
         $waiting = $item->status === 'waiting';
-        $device = Device::with(['type', 'ip', 'managementInterface.ipAddress'])->find($item->device_id);
+        $device = Device::with(['type', 'ip', 'managementInterface.ipAddress', 'fingerprintConnectionProfile'])->find($item->device_id);
         $actor = $run->requested_by ? User::find($run->requested_by) : null;
         if (! $device || ! FingerprintFleetService::allowed($device, $actor, $run->operation, $run->source)) {
             $this->finish($run, $config, 'failed', $waiting
@@ -58,10 +58,10 @@ class ProcessFingerprintFleetItem implements ShouldQueue
                 : 'Perangkat atau hak akses tidak berlaku.');
             return;
         }
-        if (! FingerprintFleetService::targetStillMatches($device, $item->target_ip)) {
+        if (! FingerprintFleetService::targetStillMatches($device, $item->target_ip, (int) $item->target_port, $item->target_config_revision)) {
             $this->finish($run, $config, 'failed', $waiting
-                ? 'Reboot sudah dikirim; endpoint berubah/duplikat, sinkronisasi dibatalkan.'
-                : 'Endpoint berubah/duplikat; perintah tidak dikirim.');
+                ? 'Reboot sudah dikirim; endpoint/kredensial berubah atau duplikat, sinkronisasi dibatalkan.'
+                : 'Endpoint/kredensial berubah atau duplikat; perintah tidak dikirim.');
             return;
         }
         $current = FingerprintFleetService::settings();
@@ -114,6 +114,16 @@ class ProcessFingerprintFleetItem implements ShouldQueue
             return;
         }
         try {
+            // Re-resolve profile under the same per-device lock used by the
+            // settings editor. Queued jobs cannot follow new ports/keys.
+            $device = Device::with(['type', 'ip', 'managementInterface.ipAddress', 'fingerprintConnectionProfile'])->find($item->device_id);
+            if (! $device || ! FingerprintFleetService::allowed($device, $actor, $run->operation, $run->source)
+                || ! FingerprintFleetService::targetStillMatches($device, $item->target_ip, (int) $item->target_port, $item->target_config_revision)) {
+                $this->finish($run, $config, 'failed', $waiting
+                    ? 'Reboot sudah dikirim; konfigurasi berubah, sinkronisasi dibatalkan.'
+                    : 'Konfigurasi berubah; perintah tidak dikirim.');
+                return;
+            }
             // Claim after lock, including replay protection against duplicate deliveries.
             if (DB::table('fingerprint_fleet_items')->where('id', $this->itemId)->where('status', $item->status)->where('generation', $this->generation)
                 ->update(['status' => 'running', 'updated_at' => now()]) !== 1) {
@@ -172,7 +182,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
                     $this->finish($run, $config, 'success', 'Koneksi UDP dan sesi diotorisasi; jam belum diperiksa oleh operasi ini.');
                     // Old unknown status is not evidence of recovery. Explicit
                     // transport/auth/protocol failures can trigger a fresh check.
-                    if (in_array($previous, ['no_response', 'unauthorized', 'rejected'], true)) {
+                    if ($run->source !== 'individual' && in_array($previous, ['no_response', 'unauthorized', 'rejected'], true)) {
                         app(FingerprintFleetService::class)->requestClockRecovery((int) $device->id, $this->itemId);
                     }
                     return;
@@ -190,9 +200,9 @@ class ProcessFingerprintFleetItem implements ShouldQueue
             // An unhealthy server reference is not a device/network failure.
             if ($e instanceof ServerClockUntrusted) {
                 $this->snapshot($device, ['clock_ready' => null, 'clock_probe_at' => now(), 'clock_error' => $e->getMessage()]);
-            } elseif (in_array($run->operation, ['connection', 'drift', 'clock'], true) || $waiting) {
+            } elseif ($e instanceof FingerprintProtocolException || in_array($run->operation, ['connection', 'drift', 'clock'], true) || $waiting) {
                 if ($e instanceof FingerprintProtocolException || in_array($run->operation, ['connection', 'drift'], true)) {
-                    $this->recordProbeFailure($device, $e, $run->operation !== 'connection');
+                    $this->recordProbeFailure($device, $e, in_array($run->operation, ['clock', 'drift'], true) || $waiting);
                 }
             }
             $status = $run->operation === 'reboot' && ! $waiting ? 'uncertain' : 'failed';

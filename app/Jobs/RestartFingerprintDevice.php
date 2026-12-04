@@ -43,6 +43,9 @@ class RestartFingerprintDevice implements ShouldQueue
         if (! $device || ! \App\Support\FingerprintDevice::isSupported($device)) {
             return;
         }
+        if (\App\Support\FingerprintDevice::revision($device) !== null) {
+            throw new \RuntimeException('Reboot lama tidak memuat revisi konfigurasi koneksi. Jadwalkan ulang setelah verifikasi.');
+        }
         $actor = $this->requestedBy ? \App\Models\User::find($this->requestedBy) : null;
         $fleet = app(\App\Services\FingerprintFleetService::class);
         if ($this->source === 'scheduled') {

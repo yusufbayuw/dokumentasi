@@ -19,36 +19,34 @@ class FingerprintService
      */
     public function withConnection(Device $device, callable $callback): mixed
     {
-        if (! extension_loaded('sockets')) {
-            throw new RuntimeException('Ekstensi PHP sockets belum aktif.');
-        }
-
-        $zk = new ZKTeco(FingerprintDevice::address($device));
-
-        $connected = false;
+        $client = $this->client($device);
+        $client->connect();
+        $reader = null;
         try {
-            // Keep the existing bulk-reader protocol, but bound its socket waits.
-            if (! socket_set_option($zk->_zkclient, SOL_SOCKET, SO_RCVTIMEO, ['sec' => 10, 'usec' => 0])
-                || ! socket_set_option($zk->_zkclient, SOL_SOCKET, SO_SNDTIMEO, ['sec' => 5, 'usec' => 0])) {
-                throw new RuntimeException('Timeout socket fingerprint tidak dapat diatur.');
-            }
-            if ($zk->connect() !== true) {
-                throw new RuntimeException('Mesin fingerprint tidak merespons koneksi UDP.');
-            }
-            $connected = true;
-            return $callback($zk);
+            $reader = $client->vendorReader();
+            return $callback($reader);
         } finally {
-            if ($connected) {
+            if ($reader !== null) {
                 try {
-                    $zk->disconnect();
+                    // The vendor parser advances the session's reply sequence.
+                    $reader->disconnect();
                 } catch (Throwable) {
-                    // The socket may already have been closed by the device.
+                    // Always close the underlying socket below.
                 }
             }
-            if ($zk->_zkclient instanceof \Socket) {
-                socket_close($zk->_zkclient);
-            }
+            $client->close(false);
         }
+    }
+
+    protected function client(Device $device): FingerprintControlClient
+    {
+        try {
+            $key = FingerprintDevice::profile($device)?->comm_key;
+        } catch (\Illuminate\Contracts\Encryption\DecryptException $e) {
+            throw new RuntimeException('COMM Key tidak dapat didekripsi; simpan ulang konfigurasi dengan APP_KEY yang benar.');
+        }
+
+        return new FingerprintControlClient(FingerprintDevice::address($device), FingerprintDevice::port($device), $key);
     }
 
     public function information(Device $device): array
@@ -127,7 +125,7 @@ class FingerprintService
 
     protected function control(Device $device, callable $callback, bool $disconnect = true): mixed
     {
-        $client = new FingerprintControlClient(FingerprintDevice::address($device));
+        $client = $this->client($device);
         $client->connect();
         try {
             return $callback($client);

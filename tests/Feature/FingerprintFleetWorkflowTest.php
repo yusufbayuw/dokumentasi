@@ -48,6 +48,7 @@ class FingerprintFleetWorkflowTest extends TestCase
         (require database_path('migrations/2026_10_13_000000_create_fingerprint_management_tables.php'))->up();
         (require database_path('migrations/2026_12_04_000001_create_fingerprint_fleet_tables.php'))->up();
         (require database_path('migrations/2026_12_04_000003_add_fingerprint_protocol_diagnostics.php'))->up();
+        (require database_path('migrations/2026_12_04_000004_create_fingerprint_connection_profiles.php'))->up();
         DB::table('type_devices')->insert(['id' => 1, 'nama' => 'Finger Print']);
         DB::table('ip_addresses')->insert(['id' => 1, 'nama' => '192.0.2.5']);
         DB::table('devices')->insert(['id' => 1, 'nama' => 'Synthetic fingerprint', 'type_device_id' => 1, 'ip_address_id' => 1, 'auto_reboot_enabled' => true]);

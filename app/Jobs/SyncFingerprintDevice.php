@@ -63,6 +63,11 @@ class SyncFingerprintDevice implements ShouldQueue
         }
 
         try {
+            // This is an old, unpinned payload retained only for deployment
+            // compatibility. Require a fresh fleet request on configured targets.
+            if (\App\Support\FingerprintDevice::revision($device) !== null) {
+                throw new RuntimeException('Antrean lama tidak memuat revisi konfigurasi koneksi. Jadwalkan ulang melalui menu fingerprint.');
+            }
             if (\Illuminate\Support\Facades\Schema::hasTable('fingerprint_fleet_items')
                 && DB::table('fingerprint_fleet_items')->where('device_id', $device->id)
                     ->whereIn('status', \App\Services\FingerprintFleetService::ACTIVE)->exists()) {

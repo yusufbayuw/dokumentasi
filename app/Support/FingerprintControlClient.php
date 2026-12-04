@@ -23,9 +23,21 @@ class FingerprintControlClient
     private int $reply = Util::USHRT_MAX - 1;
     private ?int $replyOffset = null;
     private int $validClockReads = 0;
+    private bool $authorized = false;
+    private int $lastCommand = 0;
+    private string $lastHeader = '';
 
-    public function __construct(private readonly string $ip, private readonly int $port = 4370)
-    {
+    public function __construct(
+        private readonly string $ip,
+        private readonly int $port = 4370,
+        #[\SensitiveParameter] private readonly ?string $commKey = null,
+    ) {
+        if ($this->port < 1 || $this->port > 65535) {
+            throw new RuntimeException('Port UDP fingerprint tidak valid.');
+        }
+        if ($this->commKey !== null && ! FingerprintCommKey::valid($this->commKey)) {
+            throw new RuntimeException('Format COMM Key fingerprint tidak valid.');
+        }
     }
 
     public function connect(): void
@@ -44,11 +56,34 @@ class FingerprintControlClient
                 || ! @socket_connect($socket, $this->ip, $this->port)) {
                 throw new FingerprintProtocolException('CONNECT', 'local_error', 'Socket fingerprint tidak siap.');
             }
-            $this->exchange(Util::CMD_CONNECT, '', [Util::CMD_ACK_OK]);
+            $this->exchange(Util::CMD_CONNECT, '', [Util::CMD_ACK_OK, Util::CMD_ACK_UNAUTH]);
+            if ($this->lastCommand === Util::CMD_ACK_UNAUTH) {
+                if ($this->commKey === null) {
+                    throw new FingerprintProtocolException('CONNECT', 'unauthorized',
+                        'COMM Key belum diatur. ACK=2005, session='.$this->session.', reply='.$this->reply.'.');
+                }
+                // One explicit challenge response using only the configured
+                // key. Never try a default or alternative key on failure.
+                $this->exchange(FingerprintCommKey::CMD_AUTH, FingerprintCommKey::payload($this->commKey, $this->session), [Util::CMD_ACK_OK]);
+            }
+            $this->authorized = true;
         } catch (\Throwable $e) {
             $this->close(false);
             throw $e;
         }
+    }
+
+    /** The legacy parser may only attach after a positive handshake. */
+    public function vendorReader(): FingerprintVendorReader
+    {
+        if (! $this->socket || ! $this->authorized) {
+            throw new FingerprintProtocolException('CONNECT', 'unauthorized', 'Sesi belum diotorisasi.');
+        }
+        if (! socket_set_option($this->socket, SOL_SOCKET, SO_RCVTIMEO, ['sec' => 10, 'usec' => 0])
+            || ! socket_set_option($this->socket, SOL_SOCKET, SO_SNDTIMEO, ['sec' => 5, 'usec' => 0])) {
+            throw new FingerprintProtocolException('CONNECT', 'local_error', 'Timeout pembacaan data tidak dapat diatur.');
+        }
+        return new FingerprintVendorReader($this->socket, $this->ip, $this->port, $this->session, $this->lastHeader);
     }
 
     public function readTime(): DateTimeImmutable
@@ -93,7 +128,7 @@ class FingerprintControlClient
             return;
         }
         try {
-            if ($disconnect && $this->session !== 0) {
+            if ($disconnect && $this->authorized && $this->session !== 0) {
                 $this->exchange(Util::CMD_EXIT, '', [Util::CMD_ACK_OK]);
             }
         } catch (\Throwable) {
@@ -105,18 +140,24 @@ class FingerprintControlClient
             $this->reply = Util::USHRT_MAX - 1;
             $this->replyOffset = null;
             $this->validClockReads = 0;
+            $this->authorized = false;
+            $this->lastCommand = 0;
+            $this->lastHeader = '';
         }
     }
 
-    protected function exchange(int $command, string $payload, array $accepted): string
+    protected function exchange(int $command, #[\SensitiveParameter] string $payload, array $accepted): string
     {
         $phase = match ($command) {
             Util::CMD_CONNECT => 'CONNECT', Util::CMD_GET_TIME => 'GET_TIME',
             Util::CMD_SET_TIME => 'SET_TIME', Util::CMD_RESTART => 'RESTART',
-            Util::CMD_EXIT => 'EXIT', default => 'COMMAND',
+            Util::CMD_EXIT => 'EXIT', FingerprintCommKey::CMD_AUTH => 'AUTH', default => 'COMMAND',
         };
         if (! $this->socket) {
             throw new FingerprintProtocolException($phase, 'local_error', 'Koneksi fingerprint belum dibuka.');
+        }
+        if (! $this->authorized && ! in_array($command, [Util::CMD_CONNECT, FingerprintCommKey::CMD_AUTH], true)) {
+            throw new FingerprintProtocolException($phase, 'unauthorized', 'Sesi belum diotorisasi.');
         }
         $packet = Util::createHeader($command, 0, $this->session, $this->reply, $payload);
         $expectedReply = unpack('vreply', substr($packet, 6, 2))['reply'];
@@ -131,7 +172,10 @@ class FingerprintControlClient
         $connecting = $command === Util::CMD_CONNECT;
         $learning = $command === Util::CMD_GET_TIME && $this->replyOffset === null;
         $expected = $this->replyOffset === 1 ? self::nextReply($expectedReply) : $expectedReply;
-        $header = self::validateReply($response, $accepted, $this->session, $expected, $connecting, $learning, $phase);
+        $header = self::validateReply($response, $accepted, $this->session, $expected, $connecting,
+            $learning || $command === FingerprintCommKey::CMD_AUTH, $phase);
+        $this->lastCommand = $header['command'];
+        $this->lastHeader = substr($response, 0, 8);
         if ($learning) {
             $this->replyOffset = $header['reply'] === $expectedReply ? 0 : 1;
         }
@@ -154,7 +198,7 @@ class FingerprintControlClient
         $header = unpack('vcommand/vchecksum/vsession/vreply', substr($response, 0, 8));
         $detail = sprintf('ACK=%d, session=%d (expected=%d), reply=%d (expected=%d), bytes=%d.',
             $header['command'], $header['session'], $session, $header['reply'], $reply, strlen($response));
-        if ($header['command'] === Util::CMD_ACK_UNAUTH) {
+        if ($header['command'] === Util::CMD_ACK_UNAUTH && ! ($connecting && in_array(Util::CMD_ACK_UNAUTH, $accepted, true))) {
             throw new FingerprintProtocolException($phase, 'unauthorized', 'Autentikasi ditolak (COMM Key/password perangkat diperlukan atau tidak sesuai). '.$detail);
         }
         if (! in_array($header['command'], $accepted, true)) {
