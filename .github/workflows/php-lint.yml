@@ -27,8 +27,11 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: snmp
+          extensions: snmp, sockets, pcntl, pdo_sqlite
           coverage: none
+
+      - name: Validate fingerprint test prerequisites
+        run: php -r 'if (!extension_loaded("sockets") || !function_exists("pcntl_fork") || !extension_loaded("pdo_sqlite")) {fwrite(STDERR, "Fingerprint test prerequisites unavailable\n"); exit(1);}'
 
       - name: Validate native SNMP support
         run: |
