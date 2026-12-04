@@ -1,0 +1,9 @@
+<?php
+
+return [
+    // Disabled until a server operator explicitly enables this module.
+    'enabled' => env('AAA_ENABLED', false),
+    // Operator-owned endpoint registry. No browser-supplied URL, DSN or
+    // certificate file. Secrets are configured separately in the admin panel.
+    'endpoints' => json_decode((string) env('AAA_ENDPOINTS_JSON', '{}'), true) ?: [],
+];

@@ -1,0 +1,188 @@
+<?php
+
+namespace App\Services;
+
+use App\Jobs\RefreshAaaInventory;
+use App\Models\AaaBackend;
+use App\Models\AaaInventoryRun;
+use App\Models\User;
+use App\Support\AaaAccess;
+use App\Support\AaaEndpoint;
+use App\Support\AaaInventoryException;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Validator;
+
+final class AaaInventoryService
+{
+    public static function lockKey(int $id): string
+    {
+        return 'aaa-inventory-backend-'.$id;
+    }
+
+    public function save(User $actor, #[\SensitiveParameter] array $data, ?int $id = null): AaaBackend
+    {
+        abort_unless(AaaAccess::allowed($actor), 403);
+        // A single config lock serializes create/edit with a per-backend refresh.
+        $lock = Cache::lock($id === null ? 'aaa-inventory-create' : self::lockKey($id), 220);
+        if (! $lock->get()) {
+            throw new AaaInventoryException('Backend sedang diproses. Coba lagi setelah selesai.');
+        }
+        try {
+            return DB::transaction(function () use ($actor, $data, $id): AaaBackend {
+                $backend = $id === null ? new AaaBackend() : AaaBackend::query()->findOrFail($id);
+                $v = Validator::make($data, [
+                    'name'=>['required','string','max:120'],
+                    'device_id'=>['nullable','integer','exists:devices,id'],
+                    'mode'=>['required','in:'.implode(',', array_keys(AaaBackend::MODES))],
+                    'endpoint_key'=>['required','string','max:80'],
+                    'username'=>['required','string','max:191'],
+                    'new_password'=>[$id === null ? 'required' : 'nullable','string','max:1024'],
+                    'enabled'=>['required','boolean'],
+                ]);
+                if ($v->fails()) {
+                    throw new AaaInventoryException('Konfigurasi backend tidak valid.');
+                }
+                $input = $v->validated();
+                AaaEndpoint::resolve($input['mode'], $input['endpoint_key']);
+                if ($id !== null && ($backend->mode !== $input['mode'] || $backend->endpoint_key !== $input['endpoint_key'])) {
+                    throw new AaaInventoryException('Mode dan endpoint tidak dapat diganti; buat backend baru.');
+                }
+                if ($id === null && AaaBackend::query()->where('mode',$input['mode'])->where('endpoint_key',$input['endpoint_key'])->exists()) {
+                    throw new AaaInventoryException('Backend untuk mode dan endpoint ini sudah tersedia.');
+                }
+                foreach (['name','device_id','mode','endpoint_key','username','enabled'] as $field) {
+                    $backend->{$field} = $input[$field] ?? null;
+                }
+                if (isset($input['new_password']) && $input['new_password'] !== '') {
+                    $backend->password = $input['new_password'];
+                }
+                $backend->revision = (string) Str::uuid();
+                $backend->last_status = null;
+                $backend->last_success_at = null;
+                $backend->save();
+                // Retain the inventory for reference but mark it unverified.
+                app(ActivityLogger::class)->log('aaa.backend_saved', $backend, [], ['mode'=>$backend->mode,'endpoint_key'=>$backend->endpoint_key,'enabled'=>$backend->enabled],
+                    'Konfigurasi backend AAA disimpan.', $actor->id);
+                return $backend;
+            });
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function request(User $actor, int $id): int
+    {
+        abort_unless(AaaAccess::allowed($actor), 403);
+        $queue = config('queue.connections.aaa');
+        if (($queue['driver'] ?? null) !== 'database' || ($queue['after_commit'] ?? true)
+            || ($queue['connection'] ?? config('database.default')) !== DB::connection()->getName()) {
+            throw new AaaInventoryException('Queue AAA harus menggunakan database aplikasi.');
+        }
+        $lock = Cache::lock(self::lockKey($id), 220);
+        if (! $lock->get()) {
+            throw new AaaInventoryException('Backend sedang diproses.');
+        }
+        try {
+            return DB::transaction(function () use ($actor, $id): int {
+                $backend = AaaBackend::query()->findOrFail($id);
+                if (! $backend->enabled) {
+                    throw new AaaInventoryException('Backend dinonaktifkan.');
+                }
+                $digest = AaaEndpoint::digest($backend->mode, $backend->endpoint_key);
+                $runs = DB::table('aaa_inventory_runs')->where('aaa_backend_id',$id);
+                (clone $runs)->where('status','queued')->where('created_at','<',now()->subHour())
+                    ->update(['status'=>'failed','message'=>'Antrean kedaluwarsa.','updated_at'=>now()]);
+                (clone $runs)->where('status','running')->where('updated_at','<',now()->subMinutes(5))
+                    ->update(['status'=>'failed','message'=>'Worker berhenti; snapshot sebelumnya dipertahankan.','updated_at'=>now()]);
+                if ((clone $runs)->whereIn('status',['queued','running'])->exists()) {
+                    throw new AaaInventoryException('Refresh inventaris masih aktif.');
+                }
+                $run = DB::table('aaa_inventory_runs')->insertGetId([
+                    'aaa_backend_id'=>$id,'requested_by'=>$actor->id,'backend_revision'=>$backend->revision,
+                    'endpoint_digest'=>$digest,'status'=>'queued','created_at'=>now(),'updated_at'=>now(),
+                ]);
+                $backend->forceFill(['last_status'=>'queued'])->save();
+                Bus::dispatch(new RefreshAaaInventory($run));
+                app(ActivityLogger::class)->log('aaa.inventory_requested', $backend, [], ['run_id'=>$run],
+                    'Pembacaan inventaris AAA diantrikan.', $actor->id);
+                return $run;
+            });
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function execute(int $runId, AaaInventoryReader $reader): void
+    {
+        $run = AaaInventoryRun::query()->find($runId);
+        if (! $run || $run->status !== 'queued') {
+            return;
+        }
+        $lock = Cache::lock(self::lockKey($run->aaa_backend_id), 220);
+        if (! $lock->get()) {
+            $this->finish($run, 'failed', 'Backend sedang diproses; ulangi refresh.');
+            return;
+        }
+        try {
+            $run->refresh();
+            if ($run->status !== 'queued') {
+                return;
+            }
+            $backend = AaaBackend::query()->find($run->aaa_backend_id);
+            $actor = $run->requested_by ? User::find($run->requested_by) : null;
+            if (! AaaAccess::allowed($actor) || ! $backend?->enabled || $backend->revision !== $run->backend_revision
+                || $run->created_at->lt(now()->subHour())) {
+                $this->finish($run, 'cancelled', 'Hak akses, konfigurasi atau masa berlaku antrean berubah.');
+                return;
+            }
+            if (AaaEndpoint::digest($backend->mode,$backend->endpoint_key) !== $run->endpoint_digest) {
+                $this->finish($run, 'cancelled', 'Endpoint berubah; jalankan refresh baru.');
+                return;
+            }
+            if (DB::table('aaa_inventory_runs')->where('id',$runId)->where('status','queued')
+                ->update(['status'=>'running','updated_at'=>now()]) !== 1) {
+                return;
+            }
+            $backend->forceFill(['last_status'=>'running'])->save();
+            $rows = $reader->read($backend);
+            DB::transaction(function () use ($run,$backend,$rows): void {
+                // Entire snapshot succeeds or the previous snapshot remains.
+                DB::table('aaa_inventory_entries')->where('aaa_backend_id',$backend->id)->delete();
+                foreach (array_chunk($rows, 200) as $chunk) {
+                    DB::table('aaa_inventory_entries')->insert(array_map(fn ($row)=>$row+[
+                        'aaa_backend_id'=>$backend->id,'created_at'=>now(),'updated_at'=>now(),
+                    ], $chunk));
+                }
+                $run->forceFill(['status'=>'success','records'=>count($rows),'message'=>'Inventaris read-only diperbarui.'])->save();
+                $backend->forceFill(['last_status'=>'success','last_success_at'=>now()])->save();
+            });
+        } catch (AaaInventoryException $e) {
+            $this->finish($run, 'failed', $e->getMessage());
+        } catch (\Throwable $e) {
+            $this->finish($run, 'failed', 'Refresh gagal. Snapshot sebelumnya dipertahankan.');
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function finish(AaaInventoryRun $run, string $status, string $message): void
+    {
+        $changed = DB::table('aaa_inventory_runs')->where('id',$run->id)->whereIn('status',['queued','running'])
+            ->update(['status'=>$status,'message'=>$message,'updated_at'=>now()]);
+        if ($changed) {
+            DB::table('aaa_backends')->where('id',$run->aaa_backend_id)->where('revision',$run->backend_revision)
+                ->update(['last_status'=>$status,'updated_at'=>now()]);
+        }
+    }
+
+    public function failed(int $runId): void
+    {
+        $run = AaaInventoryRun::query()->find($runId);
+        if ($run) {
+            $this->finish($run, 'failed', 'Worker gagal atau timeout; snapshot sebelumnya dipertahankan.');
+        }
+    }
+}

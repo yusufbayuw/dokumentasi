@@ -52,6 +52,15 @@ return [
             'after_commit' => false,
         ],
 
+        // Isolated AAA inventory worker; independent of fingerprint and monitoring.
+        'aaa' => [
+            'driver' => 'database',
+            'table' => 'jobs',
+            'queue' => 'aaa',
+            'retry_after' => 240,
+            'after_commit' => false,
+        ],
+
         'beanstalkd' => [
             'driver' => 'beanstalkd',
             'host' => 'localhost',
