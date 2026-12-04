@@ -1,0 +1,42 @@
+# AAA & RADIUS Management — Phase 1
+
+This feature adds three separate inventory modes in one Filament menu: MikroTik Local, MikroTik User Manager and FreeRADIUS. It is disabled by default, and does not modify existing Hotspot or NAC EAP-TLS code, RouterOS configurations, RADIUS authentication, or network users. It is a control-plane inventory, NOT a RADIUS server or authentication test. Provisioning, user password changes, unified user assignments, profiles/policy editing, accounting, sessions, migration/cutover and automated refresh remain future phases.
+
+## Prepare
+
+- Back up the application database and APP_KEY, deploy, migrate.
+- Set AAA_ENABLED=true explicitly after configuring an operator-owned endpoint registry. No endpoint URL or DSN can be entered directly by a browser user. Only active super_admin accounts can access AAA.
+- For RouterOS v7 use www-ssl and a certificate trusted by the PHP worker; dedicate a read-only account with read/rest-api permissions only (verify exact RouterOS policies), no write/sensitive/admin access. Restrict service/network access to the worker. User Manager needs its RouterOS v7 package. The same endpoint alias can have a separate connection for Local and User Manager.
+- For FreeRADIUS use the standard MySQL/MariaDB SQL schema (radcheck, radreply, radusergroup, radgroupcheck, radgroupreply). Use a dedicated SELECT-only account, preferably column-level SELECT grants on username/groupname columns only; do not grant access to value, secret or credentials, and do not point at the application DB user. Local Unix socket or TCP with trusted CA and verified TLS. PostgreSQL, LDAP, file users and other schema variants are not supported in this phase.
+- Endpoint registry is trusted deployment configuration, not a user-editable network allowlist. Protect environment configuration and restrict server egress to managed endpoints. DNS/certificate/OS trust is administered outside the app.
+- Examples (replace with real approved endpoints; no credentials in JSON):
+
+    AAA_ENABLED=false
+    AAA_ENDPOINTS_JSON='{"router-main":{"type":"routeros","url":"https://router.example.internal","ca":"/etc/ssl/certs/network-ca.pem"},"radius-local":{"type":"freeradius","database":"radius","socket":"/run/mysqld/mysqld.sock"},"radius-remote":{"type":"freeradius","host":"radius-db.example.internal","port":3306,"database":"radius","ca":"/etc/ssl/certs/radius-ca.pem"}}'
+
+If using system trust for RouterOS, omit ca. Use exact certificate hostnames; no insecure verification fallback. For SQL remote, CA is mandatory and TLS cipher is checked. The service account password is encrypted with APP_KEY in aaa_backends and not returned to forms or stored in job payload/history. Use APP_DEBUG=false and zend.exception_ignore_args=On; do not log raw request/response bodies.
+
+## Operate
+
+1. Apply migrations, clear config cache, start a dedicated supervised AAA worker as the normal application OS user:
+
+    /www/server/php/81/bin/php artisan queue:work aaa --queue=aaa --sleep=2 --tries=1 --timeout=200
+
+   Queue retry_after=240; job timeout=180. Use a shared atomic cache lock backend across web/worker processes. Existing queues are unchanged.
+
+2. In AAA & RADIUS > Backend Connections add an endpoint, choose mode, optionally link to CMDB device, enter dedicated account credentials, enable and save.
+3. Click Test & Refresh. This checks that all required inventory datasets are readable. It is not a RADIUS Access-Request and does not authenticate a network user.
+4. View the separate inventory mode pages. Local mode covers Hotspot users/profiles, PPP secrets/profiles (only names, NOT secret values), system users/groups. User Manager covers users/groups/profiles/limitations/user-profile assignments. FreeRADIUS covers distinct usernames/groups/memberships; SQL users' enablement and effective policy are unknown.
+5. Refresh History shows status and safe error messages. Failed/incomplete reads retain the previous snapshot, not an empty replacement. The UI marks old/failed/disabled snapshots as needing refresh. Re-run manually when a worker fails or the endpoint changes. There is no automatic poll yet.
+6. Test each real firmware/backend independently before operational use. A 404/unsupported dataset makes the whole refresh fail safely; no automatic skip. Per-dataset limits: 5,000 rows; RouterOS body limit 4 MiB. Larger installations need a subsequent pagination/streaming design. All records are metadata only; do not expose inventory pages to ordinary network users.
+
+## References
+
+- https://help.mikrotik.com/docs/spaces/ROS/pages/47579162/REST+API
+- https://manual.mikrotik.com/docs/cli-reference/user-manager/user/
+- https://manual.mikrotik.com/docs/wireless/wifi/configuring-enterprise-and-mac-authentication/
+- https://www.freeradius.org/documentation/freeradius-server/4.0.0/howto/modules/sql/index.html
+
+## Roadmap / acceptance
+
+Phase 1: endpoint registry, encrypted connection profiles, manual queued read-only inventory, history. Verify UI, access controls, RouterOS v7 REST and real SQL TLS/socket. Phase 2: controlled provisioning per backend, password reset, capability mapping and safe System User isolation. Phase 3: unified identities/assignments, sessions/accounting, migration preview, reconciliation and rollback. Never automatically switch a router to RADIUS or remove its local emergency account.

@@ -123,7 +123,8 @@ final class AaaInventoryService
         }
         $lock = Cache::lock(self::lockKey($run->aaa_backend_id), 220);
         if (! $lock->get()) {
-            $this->finish($run, 'failed', 'Backend sedang diproses; ulangi refresh.');
+            // Another delivery may already have claimed the run. Never turn
+            // a running job into a failure from a duplicate delivery.
             return;
         }
         try {
@@ -148,7 +149,19 @@ final class AaaInventoryService
             }
             $backend->forceFill(['last_status'=>'running'])->save();
             $rows = $reader->read($backend);
+            $actor = $run->requested_by ? User::find($run->requested_by) : null;
+            if (! AaaAccess::allowed($actor) || AaaEndpoint::digest($backend->mode,$backend->endpoint_key) !== $run->endpoint_digest) {
+                $this->finish($run, 'cancelled', 'Hak akses atau endpoint berubah; snapshot lama dipertahankan.');
+                return;
+            }
             DB::transaction(function () use ($run,$backend,$rows): void {
+                // Refuse to publish a result if a stale/failed run or changed
+                // profile was recorded before commit.
+                $current = AaaBackend::query()->lockForUpdate()->find($backend->id);
+                $currentRun = AaaInventoryRun::query()->lockForUpdate()->find($run->id);
+                if (! $current?->enabled || $current->revision !== $run->backend_revision || $currentRun?->status !== 'running') {
+                    throw new AaaInventoryException('Konfigurasi atau status refresh berubah; snapshot lama dipertahankan.');
+                }
                 // Entire snapshot succeeds or the previous snapshot remains.
                 DB::table('aaa_inventory_entries')->where('aaa_backend_id',$backend->id)->delete();
                 foreach (array_chunk($rows, 200) as $chunk) {
