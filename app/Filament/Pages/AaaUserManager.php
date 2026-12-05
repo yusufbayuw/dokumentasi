@@ -64,6 +64,9 @@ class AaaUserManager extends AaaInventoryPage
     private static function enqueue(int $backendId,string $category,string $operation,?int $entryId,#[\SensitiveParameter] array $data): void
     {
         abort_unless(static::canAccess(),403);
+        if (! AaaBackend::query()->where('id',$backendId)->where('mode','user_manager')->exists()) {
+            throw new AaaInventoryException('Backend User Manager tidak valid.');
+        }
         $id = app(AaaLocalChangeService::class)->request(auth()->user(),$backendId,$category,$operation,$entryId,$data);
         Notification::make()->title('Perubahan diantrikan')->body('Change #'.$id.' — lihat Provisioning History.')->success()->send();
     }

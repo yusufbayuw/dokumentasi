@@ -156,6 +156,17 @@ final class AaaUserManagerPolicy
         return null;
     }
 
+    public static function bytes(mixed $value): ?int
+    {
+        if ((! is_string($value) && ! is_int($value)) || ! preg_match('/\A([0-9]{1,16})(B|KiB|MiB|GiB|TiB|kB|MB|GB|TB)?\z/',(string)$value,$m)) {
+            return null;
+        }
+        $units = [''=>1,'B'=>1,'KiB'=>1024,'MiB'=>1048576,'GiB'=>1073741824,'TiB'=>1099511627776,
+            'kB'=>1000,'MB'=>1000000,'GB'=>1000000000,'TB'=>1000000000000];
+        $scale = $units[$m[2]??''];
+        return (int)$m[1]<=intdiv(PHP_INT_MAX,$scale) ? (int)$m[1]*$scale : null;
+    }
+
     /** Prepare only allowlisted metadata and a separate short-lived secret. */
     public static function prepare(AaaBackend $backend,AaaLocalWriter $writer,string $category,string $operation,?int $entryId,#[\SensitiveParameter] array $data): array
     {

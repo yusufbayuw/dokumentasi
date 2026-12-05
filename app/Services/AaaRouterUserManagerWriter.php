@@ -30,7 +30,7 @@ class AaaRouterUserManagerWriter
             'um_profile'=>['.id','name','validity','starts-when'],
             'um_limitation'=>['.id','name','transfer-limit','uptime-limit'],
             'um_assignment'=>['.id','user','profile'],
-            'um_profile_limitation'=>['.id','profile','limitation'],
+            'um_profile_limitation'=>['.id','profile','limitation','from-time','till-time','weekdays'],
         };
         $response = $client->get(Policy::PATHS[$category],['.proplist'=>implode(',',$fields)]);
         $stream = $response->toPsrResponse()->getBody();
@@ -60,7 +60,7 @@ class AaaRouterUserManagerWriter
                 }
                 $seen[$row['.id']] = true;
                 foreach ($fields as $field) {
-                    if (! array_key_exists($field,$row) && in_array($field,['outer-auths','inner-auths','validity','starts-when','transfer-limit','uptime-limit','shared-users'],true)) {
+                    if (! array_key_exists($field,$row) && in_array($field,['outer-auths','inner-auths','validity','starts-when','transfer-limit','uptime-limit','shared-users','from-time','till-time','weekdays'],true)) {
                         $row[$field] = null;
                         continue;
                     }
@@ -189,10 +189,18 @@ class AaaRouterUserManagerWriter
                 || $this->countLinks($client,'um_profile_limitation','profile',$name,'limitation',$limit)!==0) {
                 throw new AaaInventoryException('Profile sudah ditugaskan ke user atau limitation sudah terhubung.');
             }
-            // Full-week time window uses RouterOS documented defaults.
-            $this->send($client,'PUT',Policy::PATHS['um_profile_limitation'],['profile'=>$name,'limitation'=>$limit],$beforeSend);
-            if ($this->countLinks($client,'um_profile_limitation','profile',$name,'limitation',$limit)!==1) {
-                throw new AaaInventoryException('Penugasan limitation belum terverifikasi.');
+            $days = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+            $this->send($client,'PUT',Policy::PATHS['um_profile_limitation'],[
+                'profile'=>$name,'limitation'=>$limit,'from-time'=>'0s','till-time'=>'23h59m59s','weekdays'=>implode(',',$days),
+            ],$beforeSend);
+            $links = array_values(array_filter($this->rows($client,'um_profile_limitation'),
+                fn($row)=>$row['profile']===$name && $row['limitation']===$limit));
+            $actualDays = is_string($links[0]['weekdays']??null)
+                ? array_map(fn($day)=>strtolower(trim($day)),explode(',',$links[0]['weekdays'])) : [];
+            sort($days); sort($actualDays);
+            if (count($links)!==1 || Policy::seconds($links[0]['from-time'])!==0
+                || Policy::seconds($links[0]['till-time'])!==86399 || $actualDays!==$days) {
+                throw new AaaInventoryException('Penugasan atau jadwal limitation belum terverifikasi.');
             }
             return 'verified';
         }
@@ -226,7 +234,7 @@ class AaaRouterUserManagerWriter
         } elseif ($category==='um_profile') {
             $data+=['validity'=>$payload['validity_days'].'d','starts-when'=>$payload['starts_when']];
         } elseif ($category==='um_limitation') {
-            $data+=['transfer-limit'=>(string)$payload['transfer_bytes'],'uptime-limit'=>$payload['uptime_minutes'].'m'];
+            $data+=['transfer-limit'=>$payload['transfer_bytes'].'B','uptime-limit'=>($payload['uptime_minutes']===0?'0s':$payload['uptime_minutes'].'m')];
         }
         $path=Policy::PATHS[$category].($operation==='create'?'':'/'.$current['.id']);
         $this->send($client,match($operation){'create'=>'PUT','delete'=>'DELETE',default=>'PATCH'},$path,$data,$beforeSend);
@@ -247,7 +255,7 @@ class AaaRouterUserManagerWriter
                 && (! isset($payload['shared_users']) || (string)$after['shared-users']===(string)$payload['shared_users'])),
             'um_group'=>$after['outer-auths']===$data['outer-auths'] && $after['inner-auths']===$data['inner-auths'],
             'um_profile'=>Policy::seconds($after['validity'])===$payload['validity_days']*86400 && $after['starts-when']===$payload['starts_when'],
-            'um_limitation'=>(string)$after['transfer-limit']===(string)$payload['transfer_bytes']
+            'um_limitation'=>Policy::bytes($after['transfer-limit'])===$payload['transfer_bytes']
                 && Policy::seconds($after['uptime-limit'])===$payload['uptime_minutes']*60,
         };
         if (! $matches) {
