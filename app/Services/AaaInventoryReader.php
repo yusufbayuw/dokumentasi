@@ -71,7 +71,8 @@ class AaaInventoryReader
     {
         $result = [];
         foreach (self::ROUTER_DATASETS[$mode] as $category => [$path, $nameField, $profileField, $disabledField]) {
-            $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField])));
+            $rate = in_array($category, ['hotspot_profile','ppp_profile'], true);
+            $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField, $rate ? 'rate-limit' : null])));
             $response = $client->get($path, ['.proplist' => implode(',', $projection)]);
             $stream = $response->toPsrResponse()->getBody();
             if (! $response->successful()) {
@@ -106,8 +107,16 @@ class AaaInventoryReader
                         default => throw new AaaInventoryException('Status record RouterOS tidak valid.'),
                     };
                 }
-                $result[] = $this->entry($category, $row['.id'], $row[$nameField] ?? null,
+                $entry = $this->entry($category, $row['.id'], $row[$nameField] ?? null,
                     $profileField === null ? null : ($row[$profileField] ?? null), $disabled);
+                if ($rate) {
+                    $value = $row['rate-limit'] ?? '';
+                    if (! is_string($value) || strlen($value)>255 || preg_match('/[\x00-\x1f\x7f]/',$value)) {
+                        throw new AaaInventoryException('Rate limit pada snapshot tidak valid.');
+                    }
+                    $entry['rate_limit'] = $value;
+                }
+                $result[] = $entry;
             }
         }
         return $result;

@@ -71,7 +71,9 @@ class AaaInventoryReaderTest extends TestCase
             $this->assertCount(count($datasets), $calls);
             $this->assertStringNotContainsString('must-not-be-stored', json_encode($rows));
             foreach ($rows as $row) {
-                $this->assertSame(['category','external_key','name','profile','disabled'], array_keys($row));
+                $expected = ['category','external_key','name','profile','disabled'];
+                if (in_array($row['category'],['hotspot_profile','ppp_profile'],true)) { $expected[] = 'rate_limit'; }
+                $this->assertSame($expected, array_keys($row));
             }
         }
     }

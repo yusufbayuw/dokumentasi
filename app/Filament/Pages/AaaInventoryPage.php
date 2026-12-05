@@ -22,12 +22,13 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
         return $table->query(AaaInventoryEntry::query()
                 ->whereHas('backend', fn ($q)=>$q->where('mode',static::$mode))
                 ->whereIn('category', static::$categories)
-                ->with(['backend:id,name,mode,enabled,last_status,last_success_at']))
+                ->with(['backend:id,name,mode,enabled,last_status,last_success_at,endpoint_key,username','backend.localWriter:aaa_backend_id,username,enabled']))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Nama user / profil')->searchable()->sortable(),
                 Tables\Columns\TextColumn::make('category')->label('Jenis')->badge()->formatStateUsing(fn ($state)=>AaaInventoryEntry::CATEGORIES[$state] ?? $state),
                 Tables\Columns\TextColumn::make('backend.name')->label('Backend')->searchable(),
                 Tables\Columns\TextColumn::make('profile')->label('Profile / Group')->searchable()->placeholder('—'),
+                Tables\Columns\TextColumn::make('rate_limit')->label('Rate Limit (upload/download)')->placeholder('—')->visible(static::$mode === 'mikrotik_local')->toggleable(),
                 Tables\Columns\TextColumn::make('account_state')->label('Status tercatat')->badge()
                     ->state(fn (AaaInventoryEntry $record)=>$record->disabled === null ? 'Tidak diketahui' : ($record->disabled ? 'Disabled' : 'Enabled'))
                     ->color(fn ($state)=>match($state){'Enabled'=>'success','Disabled'=>'danger',default=>'gray'}),

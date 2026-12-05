@@ -16,6 +16,11 @@ class AaaBackend extends Model
     protected $hidden = ['password'];
     protected $casts = ['password' => 'encrypted', 'enabled' => 'boolean', 'last_success_at' => 'datetime'];
 
+    public function localWriter(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(AaaLocalWriter::class);
+    }
+
     public function device(): BelongsTo
     {
         return $this->belongsTo(Device::class);

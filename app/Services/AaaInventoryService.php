@@ -53,6 +53,12 @@ final class AaaInventoryService
                 if ($id === null && AaaBackend::query()->where('mode',$input['mode'])->where('endpoint_key',$input['endpoint_key'])->exists()) {
                     throw new AaaInventoryException('Backend untuk mode dan endpoint ini sudah tersedia.');
                 }
+                if ($id !== null && $backend->mode==='mikrotik_local') {
+                    $writer = \App\Models\AaaLocalWriter::query()->find($id);
+                    if ($writer && strcasecmp($writer->username,$input['username'])===0) {
+                        throw new AaaInventoryException('Akun inventory harus berbeda dari akun provisioning.');
+                    }
+                }
                 foreach (['name','device_id','mode','endpoint_key','username','enabled'] as $field) {
                     $backend->{$field} = $input[$field] ?? null;
                 }
@@ -64,6 +70,7 @@ final class AaaInventoryService
                 $backend->last_success_at = null;
                 $backend->save();
                 if ($id !== null) {
+                    AaaLocalChangeService::cancelQueued($id,'Konfigurasi backend berubah.');
                     // Explicit cancellation lets an edited backend be refreshed
                     // immediately without waiting for a stale queue delivery.
                     DB::table('aaa_inventory_runs')->where('aaa_backend_id',$id)
@@ -99,6 +106,10 @@ final class AaaInventoryService
                     throw new AaaInventoryException('Backend dinonaktifkan.');
                 }
                 $digest = AaaEndpoint::digest($backend->mode, $backend->endpoint_key);
+                AaaLocalChangeService::expire();
+                if (DB::table('aaa_local_changes')->where('aaa_backend_id',$id)->whereIn('status',AaaLocalChangeService::ACTIVE)->exists()) {
+                    throw new AaaInventoryException('Masih ada perubahan MikroTik aktif.');
+                }
                 $runs = DB::table('aaa_inventory_runs')->where('aaa_backend_id',$id);
                 (clone $runs)->where('status','queued')->where('created_at','<',now()->subHour())
                     ->update(['status'=>'failed','message'=>'Antrean kedaluwarsa.','updated_at'=>now()]);
@@ -174,7 +185,7 @@ final class AaaInventoryService
                 foreach (array_chunk($rows, 200) as $chunk) {
                     DB::table('aaa_inventory_entries')->insert(array_map(fn ($row)=>[
                         'category'=>$row['category'],'external_key'=>$row['external_key'],'name'=>$row['name'],
-                        'profile'=>$row['profile'],'disabled'=>$row['disabled'],
+                        'profile'=>$row['profile'],'disabled'=>$row['disabled'],'rate_limit'=>$row['rate_limit'] ?? null,
                         'aaa_backend_id'=>$backend->id,'created_at'=>now(),'updated_at'=>now(),
                     ], $chunk));
                 }

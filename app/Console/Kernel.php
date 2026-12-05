@@ -26,6 +26,14 @@ class Kernel extends ConsoleKernel
             ->dailyAt('02:40')
             ->withoutOverlapping(30);
 
+        // Local cleanup only, including after provisioning is disabled.
+        // Never sends network requests or changes router configuration.
+        $schedule->call(fn () => \App\Services\AaaLocalChangeService::expire())
+            ->name('expire-aaa-local-changes')
+            ->everyFiveMinutes()
+            ->withoutOverlapping(5)
+            ->when(fn (): bool => \Illuminate\Support\Facades\Schema::hasTable('aaa_local_changes'));
+
         $minutes = max(1, min(60, (int) config('cmdb.monitoring.schedule_minutes', 5)));
 
         $schedule->job(new PingIpAddress())
