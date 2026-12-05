@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Support\AaaAccess;
 use App\Support\AaaInventoryException;
 use App\Support\AaaLocalPolicy;
+use App\Support\AaaUserManagerPolicy;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -32,7 +33,7 @@ final class AaaLocalChangeService
         try {
             DB::transaction(function () use ($actor,$backendId,$data): void {
                 $backend = AaaBackend::findOrFail($backendId);
-                AaaLocalPolicy::rules($backend);
+                self::policy($backend)::rules($backend);
                 $writer = AaaLocalWriter::query()->find($backendId);
                 $v = Validator::make($data,[
                     'username'=>['required','string','max:191'],
@@ -109,11 +110,14 @@ final class AaaLocalChangeService
                     throw new AaaInventoryException('Jalankan Test & Refresh terlebih dahulu; snapshot harus terbaru dan berhasil.');
                 }
                 $writer = $this->writer($backend);
-                $digest = AaaLocalPolicy::digest($backend);
+                $digest = self::policy($backend)::digest($backend);
                 if (DB::table('aaa_local_changes')->where('aaa_backend_id',$backendId)->whereIn('status',self::ACTIVE)->exists()
                     || DB::table('aaa_inventory_runs')->where('aaa_backend_id',$backendId)->whereIn('status',['queued','running'])->exists()) {
                     throw new AaaInventoryException('Masih ada operasi AAA aktif pada backend.');
                 }
+                if ($backend->mode==='user_manager') {
+                    [$name,$payload,$secret] = AaaUserManagerPolicy::prepare($backend,$writer,$category,$operation,$entryId,$data);
+                } else {
                 $isUser = in_array($category,AaaLocalPolicy::USER_CATEGORIES,true);
                 $entry = null;
                 if ($operation === 'create') {
@@ -179,6 +183,7 @@ final class AaaLocalChangeService
                         throw new AaaInventoryException('Password akun harus 12–128 byte tanpa karakter kontrol.');
                     }
                 }
+                }
                 $change = new AaaLocalChange();
                 $change->forceFill([
                     'aaa_backend_id'=>$backendId,'requested_by'=>$actor->id,'backend_revision'=>$backend->revision,
@@ -188,12 +193,17 @@ final class AaaLocalChangeService
                 Bus::dispatch(new ApplyAaaLocalChange((int)$change->id));
                 app(ActivityLogger::class)->log('aaa.local_change_requested',$backend,[],[
                     'change_id'=>$change->id,'category'=>$category,'operation'=>$operation,'target'=>$name,
-                ],'Perubahan lokal MikroTik diminta.',$actor->id);
+                ],'Perubahan provisioning MikroTik diminta.',$actor->id);
                 return (int)$change->id;
             });
         } finally {
             $lock->release();
         }
+    }
+
+    public static function policy(AaaBackend $backend): string
+    {
+        return $backend->mode==='user_manager' ? AaaUserManagerPolicy::class : AaaLocalPolicy::class;
     }
 
     private function revalidate(AaaLocalChange $change): array
@@ -205,10 +215,10 @@ final class AaaLocalChangeService
             throw new AaaInventoryException('Hak akses, snapshot, konfigurasi atau masa berlaku berubah.');
         }
         $writer = $this->writer($backend);
-        if ($writer->revision!==$change->writer_revision || AaaLocalPolicy::digest($backend)!==$change->policy_digest) {
+        if ($writer->revision!==$change->writer_revision || self::policy($backend)::digest($backend)!==$change->policy_digest) {
             throw new AaaInventoryException('Konfigurasi writer, endpoint atau policy berubah.');
         }
-        AaaLocalPolicy::assertTarget($backend,$writer,$change->category,$change->operation,$change->target_name);
+        self::policy($backend)::assertTarget($backend,$writer,$change->category,$change->operation,$change->target_name);
         return [$backend,$writer];
     }
 
@@ -235,6 +245,7 @@ final class AaaLocalChangeService
                 ->update(['status'=>'preflight','secret'=>null,'updated_at'=>now()])!==1) {
                 return true;
             }
+            $adapter = $backend->mode==='user_manager' ? app(AaaRouterUserManagerWriter::class) : $adapter;
             $result = $adapter->apply($backend,$writer,$change->category,$change->operation,$change->payload,$secret,
                 function () use ($change,$id): void {
                     $this->revalidate($change);

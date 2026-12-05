@@ -53,7 +53,7 @@ final class AaaInventoryService
                 if ($id === null && AaaBackend::query()->where('mode',$input['mode'])->where('endpoint_key',$input['endpoint_key'])->exists()) {
                     throw new AaaInventoryException('Backend untuk mode dan endpoint ini sudah tersedia.');
                 }
-                if ($id !== null && $backend->mode==='mikrotik_local') {
+                if ($id !== null && in_array($backend->mode,['mikrotik_local','user_manager'],true)) {
                     $writer = \App\Models\AaaLocalWriter::query()->find($id);
                     if ($writer && strcasecmp($writer->username,$input['username'])===0) {
                         throw new AaaInventoryException('Akun inventory harus berbeda dari akun provisioning.');
@@ -186,6 +186,7 @@ final class AaaInventoryService
                     DB::table('aaa_inventory_entries')->insert(array_map(fn ($row)=>[
                         'category'=>$row['category'],'external_key'=>$row['external_key'],'name'=>$row['name'],
                         'profile'=>$row['profile'],'disabled'=>$row['disabled'],'rate_limit'=>$row['rate_limit'] ?? null,
+                        'um_details'=>isset($row['um_details']) ? json_encode($row['um_details'], JSON_THROW_ON_ERROR) : null,
                         'aaa_backend_id'=>$backend->id,'created_at'=>now(),'updated_at'=>now(),
                     ], $chunk));
                 }

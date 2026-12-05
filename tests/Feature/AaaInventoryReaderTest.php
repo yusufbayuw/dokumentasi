@@ -60,6 +60,7 @@ class AaaInventoryReaderTest extends TestCase
                 return Http::response([[
                     '.id'=>'*1','name'=>'fixture-user','user'=>'fixture-user','profile'=>'staff','group'=>'staff',
                     'disabled'=>'false','password'=>'must-not-be-stored','otp-secret'=>'must-not-be-stored',
+                    'limitation'=>'limit','shared-users'=>'1','validity'=>'1d','starts-when'=>'first-auth',
                 ]], 200);
             });
         foreach (['mikrotik_local','user_manager'] as $mode) {
@@ -73,6 +74,7 @@ class AaaInventoryReaderTest extends TestCase
             foreach ($rows as $row) {
                 $expected = ['category','external_key','name','profile','disabled'];
                 if (in_array($row['category'],['hotspot_profile','ppp_profile'],true)) { $expected[] = 'rate_limit'; }
+                if (isset(AaaInventoryReader::UM_DETAILS[$row['category']])) { $expected[] = 'um_details'; }
                 $this->assertSame($expected, array_keys($row));
             }
         }
