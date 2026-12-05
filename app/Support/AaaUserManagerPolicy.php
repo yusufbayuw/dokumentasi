@@ -191,7 +191,14 @@ final class AaaUserManagerPolicy
             if (in_array($operation,['create','edit'],true)) {
                 self::assertAllowed($backend,'groups',$data['group']??null);
                 $payload['group'] = $data['group'];
-                $payload['shared_users'] = self::integer($data['shared_users']??1,1,10);
+                $payload['shared_users'] = self::integer($data['shared_users']??null,1,10);
+                if ($operation==='edit') {
+                    $shared = $entry->um_details['shared-users']??null;
+                    if (! is_string($shared) || ! preg_match('/\A(?:[0-9]{1,10}|unlimited)\z/',$shared)) {
+                        throw new AaaInventoryException('Jumlah sesi sebelumnya belum diketahui; lakukan refresh.');
+                    }
+                    $payload['expected_shared_users'] = $shared;
+                }
             }
             if (in_array($operation,['create','reset_password'],true)) {
                 $secret = $data['new_password']??null;

@@ -29,6 +29,10 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
                 Tables\Columns\TextColumn::make('backend.name')->label('Backend')->searchable(),
                 Tables\Columns\TextColumn::make('profile')->label('Profile / Group')->searchable()->placeholder('—'),
                 Tables\Columns\TextColumn::make('rate_limit')->label('Rate Limit (upload/download)')->placeholder('—')->visible(static::$mode === 'mikrotik_local')->toggleable(),
+                Tables\Columns\TextColumn::make('um_summary')->label('Detail User Manager')->wrap()
+                    ->state(fn (AaaInventoryEntry $record)=>collect($record->um_details??[])
+                        ->map(fn($value,$key)=>$key.': '.$value)->implode(' · '))
+                    ->placeholder('—')->visible(static::$mode==='user_manager')->toggleable(),
                 Tables\Columns\TextColumn::make('account_state')->label('Status tercatat')->badge()
                     ->state(fn (AaaInventoryEntry $record)=>$record->disabled === null ? 'Tidak diketahui' : ($record->disabled ? 'Disabled' : 'Enabled'))
                     ->color(fn ($state)=>match($state){'Enabled'=>'success','Disabled'=>'danger',default=>'gray'}),

@@ -25,7 +25,7 @@ class AaaInventoryEntry extends Model
         'radius_membership' => 'RADIUS Group Memberships',
     ];
 
-    protected $casts = ['disabled' => 'boolean'];
+    protected $casts = ['disabled' => 'boolean', 'um_details' => 'array'];
 
     public function backend(): BelongsTo
     {

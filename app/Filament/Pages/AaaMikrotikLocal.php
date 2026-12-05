@@ -109,7 +109,7 @@ class AaaMikrotikLocal extends AaaInventoryPage
     {
         abort_unless(static::canAccess(),403);
         $id = app(AaaLocalChangeService::class)->request(auth()->user(),$backendId,$category,$operation,$entryId,$data);
-        Notification::make()->title('Perubahan diantrikan')->body('Change #'.$id.' — lihat Local Change History.')->success()->send();
+        Notification::make()->title('Perubahan diantrikan')->body('Change #'.$id.' — lihat Provisioning History.')->success()->send();
     }
 
     protected function getHeaderActions(): array

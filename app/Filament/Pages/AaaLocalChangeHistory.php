@@ -13,20 +13,21 @@ class AaaLocalChangeHistory extends AaaBasePage implements HasTable
 {
     use InteractsWithTable;
 
-    protected static ?string $title = 'Local Change History';
+    protected static ?string $title = 'Provisioning History';
     protected static ?string $slug = 'aaa/local-changes';
     protected static ?string $navigationIcon = 'heroicon-o-clipboard-document-check';
     protected static ?int $navigationSort = 6;
-    protected static string $view = 'filament.pages.aaa-local-table';
+    protected static string $view = 'filament.pages.aaa-provisioning-history';
 
     public function table(Table $table): Table
     {
         abort_unless(static::canAccess(),403);
         return $table->query(AaaLocalChange::query()->select([
             'id','aaa_backend_id','requested_by','category','operation','target_name','status','message','created_at','updated_at',
-        ])->with(['backend:id,name','actor:id,name']))->columns([
+        ])->with(['backend:id,name,mode','actor:id,name']))->columns([
             Tables\Columns\TextColumn::make('id')->label('Change')->sortable(),
-            Tables\Columns\TextColumn::make('backend.name')->label('Router')->searchable(),
+            Tables\Columns\TextColumn::make('backend.name')->label('Backend')->searchable(),
+            Tables\Columns\TextColumn::make('backend.mode')->label('Mode')->badge()->formatStateUsing(fn($state)=>\App\Models\AaaBackend::MODES[$state]??$state),
             Tables\Columns\TextColumn::make('target_name')->label('Target')->searchable(),
             Tables\Columns\TextColumn::make('category')->label('Jenis')->badge()->formatStateUsing(fn($state)=>AaaInventoryEntry::CATEGORIES[$state]??$state),
             Tables\Columns\TextColumn::make('operation')->label('Operasi')->badge(),

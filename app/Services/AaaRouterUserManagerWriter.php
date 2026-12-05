@@ -60,6 +60,10 @@ class AaaRouterUserManagerWriter
                 }
                 $seen[$row['.id']] = true;
                 foreach ($fields as $field) {
+                    if (! array_key_exists($field,$row) && in_array($field,['outer-auths','inner-auths','validity','starts-when','transfer-limit','uptime-limit','shared-users'],true)) {
+                        $row[$field] = null;
+                        continue;
+                    }
                     if (! array_key_exists($field,$row) || (! is_string($row[$field]) && ! is_bool($row[$field]) && ! is_int($row[$field]))) {
                         throw new AaaInventoryException('Metadata User Manager tidak lengkap.');
                     }
@@ -153,6 +157,9 @@ class AaaRouterUserManagerWriter
         if ($category==='um_user' && $current!==null) {
             if (($current['group']??null)!==$payload['expected_group'] || $this->disabled($current['disabled'])!==$payload['expected_disabled']) {
                 throw new AaaInventoryException('Group atau status akun berubah sejak snapshot.');
+            }
+            if (isset($payload['expected_shared_users']) && (string)$current['shared-users']!==$payload['expected_shared_users']) {
+                throw new AaaInventoryException('Jumlah sesi berubah sejak snapshot.');
             }
             Policy::assertAllowed($backend,'groups',$current['group']);
             $this->requireNamed($client,'um_group',$current['group']);

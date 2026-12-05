@@ -186,6 +186,7 @@ final class AaaInventoryService
                     DB::table('aaa_inventory_entries')->insert(array_map(fn ($row)=>[
                         'category'=>$row['category'],'external_key'=>$row['external_key'],'name'=>$row['name'],
                         'profile'=>$row['profile'],'disabled'=>$row['disabled'],'rate_limit'=>$row['rate_limit'] ?? null,
+                        'um_details'=>isset($row['um_details']) ? json_encode($row['um_details'], JSON_THROW_ON_ERROR) : null,
                         'aaa_backend_id'=>$backend->id,'created_at'=>now(),'updated_at'=>now(),
                     ], $chunk));
                 }
