@@ -53,7 +53,7 @@ final class AaaInventoryService
                 if ($id === null && AaaBackend::query()->where('mode',$input['mode'])->where('endpoint_key',$input['endpoint_key'])->exists()) {
                     throw new AaaInventoryException('Backend untuk mode dan endpoint ini sudah tersedia.');
                 }
-                if ($id !== null && $backend->mode==='mikrotik_local') {
+                if ($id !== null && in_array($backend->mode,['mikrotik_local','user_manager'],true)) {
                     $writer = \App\Models\AaaLocalWriter::query()->find($id);
                     if ($writer && strcasecmp($writer->username,$input['username'])===0) {
                         throw new AaaInventoryException('Akun inventory harus berbeda dari akun provisioning.');

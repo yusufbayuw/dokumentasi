@@ -33,6 +33,7 @@ class AaaInventoryReader
             'um_profile' => ['/rest/user-manager/profile', 'name', null, null],
             'um_limitation' => ['/rest/user-manager/limitation', 'name', null, null],
             'um_assignment' => ['/rest/user-manager/user-profile', 'user', 'profile', null],
+            'um_profile_limitation' => ['/rest/user-manager/profile-limitation', 'profile', 'limitation', null],
         ],
     ];
 
@@ -103,7 +104,7 @@ class AaaInventoryReader
                 $disabled = null;
                 if ($disabledField !== null && array_key_exists($disabledField, $row)) {
                     $disabled = match ($row[$disabledField]) {
-                        true, 'true' => true, false, 'false' => false,
+                        true, 'true', 'yes' => true, false, 'false', 'no' => false,
                         default => throw new AaaInventoryException('Status record RouterOS tidak valid.'),
                     };
                 }
