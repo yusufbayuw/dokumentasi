@@ -104,6 +104,12 @@ php artisan queue:work fingerprint --queue=fingerprint --sleep=2 --tries=1 --tim
 
 Koneksi `fingerprint` menggunakan tabel `jobs` existing dengan `retry_after=240` (lebih besar daripada job sinkronisasi 180 detik dan batas worker 200 detik), **tanpa mengubah konfigurasi queue ping**. Seluruh aksi mesin fingerprint (termasuk Reboot All 2 detik per jadwal pengiriman) menggunakan queue khusus ini. Jeda 2 detik merupakan jadwal kesiapan job, bukan interval reboot fisik yang dijamin. Job lama pada `device-actions` tidak pindah otomatis; selesaikan antrean lama secara terkendali sebelum mematikan worker sebelumnya. Lakukan `php artisan queue:restart` setelah pembaruan dan pastikan Supervisor melakukan restart worker otomatis.
 
+## Dashboard operasional
+
+Dashboard utama menampilkan pekerjaan yang perlu diperiksa, bukan semua grafik modul. Detail kualitas data, jaringan, ISP, SNMP, fingerprint dan laporan tetap tersedia pada halaman masing-masing sesuai izin.
+
+Super admin dapat melihat tick scheduler terakhir dan jumlah antrean database yang sudah siap lebih dari lima menit. Scheduler menyimpan satu timestamp di cache; gunakan cache bersama antara proses web dan scheduler. Antrean kosong bukan bukti worker aktif. Data tanpa sampel atau yang sudah lama tidak dianggap sehat.
+
 ## Monitoring
 
 ```dotenv

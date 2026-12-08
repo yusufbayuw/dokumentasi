@@ -4,7 +4,12 @@ namespace App\Filament\Widgets;
 
 use App\Models\Device;
 use App\Models\DeviceMaintenance;
-use App\Models\Network;
+use App\Filament\Pages\DataQuality;
+use App\Filament\Pages\NetworkQuality;
+use App\Filament\Resources\DeviceResource;
+use App\Filament\Resources\NetworkIncidentResource;
+use App\Models\NetworkIncident;
+use App\Services\NetworkQualitySnapshot;
 use App\Services\DeviceHealthService;
 use Filament\Widgets\StatsOverviewWidget as BaseWidget;
 use Filament\Widgets\StatsOverviewWidget\Stat;
@@ -13,13 +18,21 @@ class InfrastructureOverview extends BaseWidget
 {
     protected static ?int $sort = -10;
 
+    protected static ?string $pollingInterval = '60s';
+
+    protected ?string $heading = 'Perlu perhatian';
+
+    protected ?string $description = 'Ringkasan data terakhir. Data yang belum diukur atau sudah lama bukan berarti perangkat sehat.';
+
     public static function canView(): bool
     {
-        return auth()->user()?->can('view_any_device') ?? false;
+        return auth()->user() !== null && auth()->user()->is_active !== false && DeviceResource::canViewAny();
     }
 
     protected function getStats(): array
     {
+        abort_unless(static::canView(), 403);
+
         $devices = Device::query()
             ->with([
                 'managementInterface' => fn ($query) => $query->select([
@@ -65,34 +78,52 @@ class InfrastructureOverview extends BaseWidget
             ->whereNotIn('status', ['completed', 'cancelled'])
             ->count();
 
-        return [
-            Stat::make('Total Perangkat', number_format($total))
-                ->description(number_format($monitored) . ' monitoring aktif')
-                ->icon('heroicon-o-computer-desktop'),
-            Stat::make('Online', number_format($online))
-                ->description("{$stale} stale · {$unknown} unknown")
-                ->color('success')
-                ->icon('heroicon-o-signal'),
-            Stat::make('Offline', number_format($offline))
-                ->description(number_format($withoutIp) . ' perangkat tanpa management IP')
-                ->color($offline > 0 ? 'danger' : 'success')
+        $observed = $online + $offline;
+        $stats = [
+            Stat::make('Perangkat tidak terjangkau', number_format($offline))
+                ->description($observed ? "{$criticalOffline} perangkat kritis; buka daftar perangkat" : 'Belum ada hasil monitoring terbaru')
+                ->color($offline > 0 ? 'danger' : ($observed > 0 ? 'success' : 'gray'))
+                ->url(DeviceResource::getUrl('index'))
                 ->icon('heroicon-o-exclamation-triangle'),
-            Stat::make('Critical Offline', number_format($criticalOffline))
-                ->description('Perlu prioritas penanganan')
-                ->color($criticalOffline > 0 ? 'danger' : 'success')
-                ->icon('heroicon-o-bolt'),
-            Stat::make('Garansi < 90 Hari', number_format($warrantyExpiring))
-                ->description('Perlu ditinjau untuk renewal/penggantian')
-                ->color($warrantyExpiring > 0 ? 'warning' : 'gray')
-                ->icon('heroicon-o-calendar-days'),
-            Stat::make('Maintenance Terlewat', number_format($maintenanceOverdue))
-                ->description('Jadwal maintenance yang perlu ditindaklanjuti')
-                ->color($maintenanceOverdue > 0 ? 'warning' : 'success')
-                ->icon('heroicon-o-wrench-screwdriver'),
-            Stat::make('Network', number_format(Network::query()->count()))
-                ->description('Subnet yang terdokumentasi')
-                ->color('info')
-                ->icon('heroicon-o-globe-alt'),
+            Stat::make('Monitoring perlu diperiksa', number_format($stale + $unknown))
+                ->description("{$stale} data lama, {$unknown} belum diketahui")
+                ->color($stale + $unknown > 0 ? 'warning' : ($monitored > 0 ? 'success' : 'gray'))
+                ->url(DeviceResource::getUrl('index'))
+                ->icon('heroicon-o-clock'),
         ];
+
+        if (NetworkIncidentResource::canViewAny()) {
+            $incidents = NetworkIncident::query()->whereIn('status', ['open', 'acknowledged'])->count();
+            $stats[] = Stat::make('Insiden belum selesai', number_format($incidents))
+                ->description('Buka insiden untuk melihat prioritas dan riwayat')
+                ->color($incidents > 0 ? 'warning' : 'gray')
+                ->url(NetworkIncidentResource::getUrl('index'))
+                ->icon('heroicon-o-bolt');
+        }
+
+        if (NetworkQuality::canAccess()) {
+            $quality = NetworkQualitySnapshot::query()
+                ->selectRaw('quality, COUNT(*) AS total')->groupBy('quality')->pluck('total', 'quality');
+            $issues = (int) $quality->get('bad', 0) + (int) $quality->get('degraded', 0);
+            $unknownQuality = (int) $quality->get('unknown', 0);
+            $stats[] = Stat::make('Kualitas jaringan menurun', $quality->isEmpty() ? 'Belum diukur' : number_format($issues))
+                ->description($quality->isEmpty() ? 'Tidak ada sampel terbaru' : "{$unknownQuality} belum diketahui; buka rincian kualitas")
+                ->color($issues > 0 ? 'warning' : 'gray')
+                ->url(NetworkQuality::getUrl())
+                ->icon('heroicon-o-signal');
+        }
+
+        $stats[] = Stat::make('Maintenance terlewat', number_format($maintenanceOverdue))
+            ->description("{$warrantyExpiring} garansi berakhir dalam 90 hari")
+            ->color($maintenanceOverdue + $warrantyExpiring > 0 ? 'warning' : 'gray')
+            ->url(DeviceResource::getUrl('index'))
+            ->icon('heroicon-o-wrench-screwdriver');
+        $stats[] = Stat::make('Online / monitoring aktif', number_format($online).' / '.number_format($monitored))
+            ->description("{$total} perangkat tercatat; {$withoutIp} tanpa IP manajemen")
+            ->color('gray')
+            ->url(DataQuality::canAccess() ? DataQuality::getUrl() : DeviceResource::getUrl('index'))
+            ->icon('heroicon-o-computer-desktop');
+
+        return $stats;
     }
 }

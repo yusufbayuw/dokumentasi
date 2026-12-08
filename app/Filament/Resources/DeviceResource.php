@@ -61,23 +61,6 @@ class DeviceResource extends Resource
                         Forms\Components\TextInput::make('hostname')
                             ->label('Hostname')
                             ->maxLength(255),
-                        Forms\Components\TextInput::make('mac_address')
-                            ->label('MAC Address')
-                            ->placeholder('AA:BB:CC:DD:EE:FF')
-                            ->maxLength(32)
-                            ->regex('/^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/'),
-                        Forms\Components\TextInput::make('serial_number')
-                            ->label('Serial Number')
-                            ->maxLength(255),
-                        Forms\Components\TextInput::make('manufacturer')
-                            ->label('Manufacturer')
-                            ->maxLength(255),
-                        Forms\Components\TextInput::make('model')
-                            ->label('Model')
-                            ->maxLength(255),
-                        Forms\Components\TextInput::make('firmware_version')
-                            ->label('Firmware / Versi')
-                            ->maxLength(255),
                         Forms\Components\TextInput::make('keterangan')
                             ->label('Keterangan')
                             ->maxLength(255)
@@ -88,11 +71,11 @@ class DeviceResource extends Resource
                     ->columns(2)
                     ->schema([
                         Forms\Components\Select::make('ip_address_id')
-                            ->label('Management IP (Legacy)')
+                            ->label('IP Manajemen')
                             ->options(fn (?Device $record): array => app(IpUsageService::class)
                                 ->availableForDevice($record?->id))
                             ->searchable()
-                            ->helperText('Kompatibilitas sementara. Untuk perangkat multi-interface, tetapkan IP pada Interface Management.'),
+                            ->helperText('Untuk perangkat dengan banyak interface, pilih IP pada Interface Management.'),
                         Forms\Components\Select::make('ruangan_id')
                             ->relationship('ruangan', 'nama')
                             ->label('Nama Ruangan')
@@ -135,6 +118,29 @@ class DeviceResource extends Resource
                             ->options(self::criticalityOptions())
                             ->default('normal')
                             ->required(),
+                    ]),
+
+                Forms\Components\Section::make('Detail Teknis (opsional)')
+                    ->columns(2)
+                    ->collapsed()
+                    ->schema([
+                        Forms\Components\TextInput::make('mac_address')
+                            ->label('MAC Address')
+                            ->placeholder('AA:BB:CC:DD:EE:FF')
+                            ->maxLength(32)
+                            ->regex('/^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/'),
+                        Forms\Components\TextInput::make('serial_number')
+                            ->label('Serial Number')
+                            ->maxLength(255),
+                        Forms\Components\TextInput::make('manufacturer')
+                            ->label('Manufacturer')
+                            ->maxLength(255),
+                        Forms\Components\TextInput::make('model')
+                            ->label('Model')
+                            ->maxLength(255),
+                        Forms\Components\TextInput::make('firmware_version')
+                            ->label('Firmware / Versi')
+                            ->maxLength(255),
                     ]),
 
                 Forms\Components\Section::make('Pengadaan & Garansi')

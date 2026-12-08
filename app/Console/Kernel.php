@@ -16,6 +16,10 @@ class Kernel extends ConsoleKernel
 {
     protected function schedule(Schedule $schedule): void
     {
+        $schedule->call(fn () => \App\Support\OperationalStatus::recordSchedulerTick())
+            ->name('observe-scheduler-tick')
+            ->everyMinute();
+
         $schedule->call(function (): void {
             $retentionDays = max(7, (int) config('nac.auth_history_retention_days', 90));
             \App\Models\NacAuthEvent::query()
