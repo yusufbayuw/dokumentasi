@@ -42,7 +42,7 @@ The RouterOS REST guide documents exact GET query filters. The User Manager guid
 
 1. Apply migrations, clear config cache, start a dedicated supervised AAA worker as the normal application OS user:
 
-    /www/server/php/81/bin/php artisan queue:work aaa --queue=aaa --sleep=2 --tries=3 --timeout=200
+    /www/server/php/82/bin/php artisan queue:work aaa --queue=aaa --sleep=2 --tries=3 --timeout=200
 
    Queue retry_after=240; job timeout=180. Only pre-claim lock contention releases a delivery (15 seconds, maximum three attempts); claimed runs are never repeated. Editing a backend cancels its queued refresh. Use a shared atomic cache lock backend across web/worker processes. Existing queues are unchanged.
 
