@@ -6,6 +6,7 @@ use App\Models\AaaBackend;
 use App\Models\Device;
 use App\Services\AaaInventoryService;
 use App\Services\AaaLocalChangeService;
+use App\Support\AaaAccess;
 use App\Support\AaaEndpoint;
 use App\Support\AaaInventoryException;
 use Filament\Actions\Action;
@@ -47,8 +48,11 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
             TextInput::make('new_password')->label('Password akun layanan')->password()->autocomplete('new-password')
                 ->required($record === null)->maxLength(1024)
                 ->helperText('Kosongkan saat edit untuk mempertahankan. Password lama tidak ditampilkan.'),
-            Toggle::make('enabled')->label('Aktifkan koneksi')->default(false)
+            Toggle::make('enabled')->label('Aktifkan koneksi')->default(false)->live()
                 ->helperText('Tidak mengubah konfigurasi autentikasi pada backend.'),
+            Toggle::make('auto_refresh')->label('Refresh otomatis')->default(false)
+                ->visible(fn (Get $get): bool => (bool) $get('enabled'))
+                ->helperText('Baca inventaris setiap 30 menit. Menyimpan pilihan aktif memberi persetujuan dari akun Anda; berhenti jika izin akun dicabut.'),
             Placeholder::make('read_only')->label('Hak akses')
                 ->content('Gunakan akun RouterOS read/rest-api tanpa write/sensitive atau akun SQL SELECT-only.'),
         ];
@@ -77,8 +81,8 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
     public function table(Table $table): Table
     {
         abort_unless(static::canAccess(), 403);
-        return $table->query(AaaBackend::query()->with(['device','localWriter:aaa_backend_id,username,enabled'])->select([
-                'id','device_id','name','mode','endpoint_key','username','enabled','last_status','last_success_at','created_at','updated_at',
+        return $table->query(AaaBackend::query()->with(['device','localWriter:aaa_backend_id,username,enabled','autoRefreshActor:id,name,is_active','autoRefreshActor.roles'])->select([
+                'id','device_id','name','mode','endpoint_key','username','enabled','auto_refresh_by','last_status','last_success_at','created_at','updated_at',
             ]))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Backend')->searchable()->sortable(),
@@ -89,6 +93,10 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                 Tables\Columns\TextColumn::make('writer_state')->label('Provisioning')->badge()
                     ->state(fn (AaaBackend $record)=>! in_array($record->mode,['mikrotik_local','user_manager'],true) ? '—' : (AaaLocalChangeService::policy($record)::configured($record,auth()->user()) && $record->localWriter?->enabled ? 'Aktif' : 'Read-only'))
                     ->color(fn ($state)=>$state==='Aktif'?'warning':'gray'),
+                Tables\Columns\TextColumn::make('refresh_schedule')->label('Refresh otomatis')->badge()
+                    ->state(fn (AaaBackend $record) => ! $record->enabled || ! $record->auto_refresh_by ? 'Nonaktif'
+                        : (AaaAccess::allowed($record->autoRefreshActor) ? '30 menit (opt-in)' : 'Perlu persetujuan ulang'))
+                    ->color(fn ($state) => $state === 'Perlu persetujuan ulang' ? 'warning' : 'gray'),
                 Tables\Columns\TextColumn::make('last_status')->label('Refresh terakhir')->badge()->placeholder('Belum diuji')
                     ->color(fn ($state)=>match($state){'success'=>'success','failed'=>'danger','queued','running'=>'info',default=>'gray'}),
                 Tables\Columns\TextColumn::make('last_success_at')->label('Snapshot terverifikasi')->dateTime('d/m/Y H:i')->placeholder('Belum ada'),
@@ -101,7 +109,7 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                     ->form(fn (AaaBackend $record): array => self::schema($record))
                     ->fillForm(fn (AaaBackend $record): array => [
                         'name'=>$record->name,'device_id'=>$record->device_id,'mode'=>$record->mode,
-                        'endpoint_key'=>$record->endpoint_key,'username'=>$record->username,'enabled'=>$record->enabled,'new_password'=>null,
+                        'endpoint_key'=>$record->endpoint_key,'username'=>$record->username,'enabled'=>$record->enabled,'auto_refresh'=>$record->auto_refresh_by !== null,'new_password'=>null,
                     ])
                     ->action(function (AaaBackend $record, array $data, Tables\Actions\Action $action): void {
                         abort_unless(static::canAccess(), 403);

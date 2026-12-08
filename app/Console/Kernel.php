@@ -38,6 +38,15 @@ class Kernel extends ConsoleKernel
             ->withoutOverlapping(5)
             ->when(fn (): bool => \Illuminate\Support\Facades\Schema::hasTable('aaa_local_changes'));
 
+        // Dispatch only opted-in, read-only inventory refreshes. Existing AAA
+        // worker and per-backend locking/revalidation remain authoritative.
+        $schedule->call(fn () => app(\App\Services\AaaInventoryService::class)->schedule())
+            ->name('refresh-aaa-inventory')
+            ->everyFiveMinutes()
+            ->withoutOverlapping(5)
+            ->when(fn (): bool => (bool) config('aaa.enabled', false)
+                && \Illuminate\Support\Facades\Schema::hasColumn('aaa_backends', 'auto_refresh_by'));
+
         $minutes = max(1, min(60, (int) config('cmdb.monitoring.schedule_minutes', 5)));
 
         $schedule->job(new PingIpAddress())

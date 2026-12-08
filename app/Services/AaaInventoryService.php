@@ -17,6 +17,8 @@ use Illuminate\Support\Facades\Validator;
 
 final class AaaInventoryService
 {
+    public const AUTO_REFRESH_MINUTES = 30;
+
     public static function lockKey(int $id): string
     {
         return 'aaa-inventory-backend-'.$id;
@@ -41,6 +43,7 @@ final class AaaInventoryService
                     'username'=>['required','string','max:191'],
                     'new_password'=>[$id === null ? 'required' : 'nullable','string','max:1024'],
                     'enabled'=>['required','boolean'],
+                    'auto_refresh'=>['sometimes','boolean'],
                 ]);
                 if ($v->fails()) {
                     throw new AaaInventoryException('Konfigurasi backend tidak valid.');
@@ -62,6 +65,13 @@ final class AaaInventoryService
                 foreach (['name','device_id','mode','endpoint_key','username','enabled'] as $field) {
                     $backend->{$field} = $input[$field] ?? null;
                 }
+                // Existing backends stay manual unless explicitly opted in.
+                // Saving the toggle on is the current administrator's approval.
+                if (! $backend->enabled) {
+                    $backend->auto_refresh_by = null;
+                } elseif (array_key_exists('auto_refresh', $input)) {
+                    $backend->auto_refresh_by = $input['auto_refresh'] ? $actor->id : null;
+                }
                 if (isset($input['new_password']) && $input['new_password'] !== '') {
                     $backend->password = $input['new_password'];
                 }
@@ -78,7 +88,7 @@ final class AaaInventoryService
                             'message'=>'Konfigurasi backend berubah.','updated_at'=>now()]);
                 }
                 // Retain the inventory for reference but mark it unverified.
-                app(ActivityLogger::class)->log('aaa.backend_saved', $backend, [], ['mode'=>$backend->mode,'endpoint_key'=>$backend->endpoint_key,'enabled'=>$backend->enabled],
+                app(ActivityLogger::class)->log('aaa.backend_saved', $backend, [], ['mode'=>$backend->mode,'endpoint_key'=>$backend->endpoint_key,'enabled'=>$backend->enabled,'auto_refresh'=>$backend->auto_refresh_by !== null],
                     'Konfigurasi backend AAA disimpan.', $actor->id);
                 return $backend;
             });
@@ -88,6 +98,48 @@ final class AaaInventoryService
     }
 
     public function request(User $actor, int $id): int
+    {
+        return $this->enqueue($actor, $id, false);
+    }
+
+    public function schedule(): int
+    {
+        if (! config('aaa.enabled', false)) {
+            return 0;
+        }
+
+        $cutoff = now()->subMinutes(self::AUTO_REFRESH_MINUTES);
+        $due = AaaBackend::query()->select(['id', 'auto_refresh_by'])
+            ->where('enabled', true)->whereNotNull('auto_refresh_by')
+            ->whereNotExists(function ($query) use ($cutoff): void {
+                $query->selectRaw('1')->from('aaa_inventory_runs')
+                    ->whereColumn('aaa_inventory_runs.aaa_backend_id', 'aaa_backends.id')
+                    ->whereColumn('aaa_inventory_runs.backend_revision', 'aaa_backends.revision')
+                    ->where('aaa_inventory_runs.created_at', '>', $cutoff);
+            });
+
+        $dispatched = 0;
+        foreach ($due->lazyById(50) as $backend) {
+            $actor = User::find($backend->auto_refresh_by);
+            if (! AaaAccess::allowed($actor)) {
+                continue;
+            }
+
+            try {
+                $this->enqueue($actor, $backend->id, true);
+                if (++$dispatched >= 10) {
+                    break;
+                }
+            } catch (AaaInventoryException $e) {
+                // Busy, not due, or configuration changed: leave the existing
+                // snapshot intact and let the next scheduler tick reconsider.
+            }
+        }
+
+        return $dispatched;
+    }
+
+    private function enqueue(User $actor, int $id, bool $scheduled): int
     {
         abort_unless(AaaAccess::allowed($actor), 403);
         $queue = config('queue.connections.aaa');
@@ -100,10 +152,14 @@ final class AaaInventoryService
             throw new AaaInventoryException('Backend sedang diproses.');
         }
         try {
-            return DB::transaction(function () use ($actor, $id): int {
+            return DB::transaction(function () use ($actor, $id, $scheduled): int {
                 $backend = AaaBackend::query()->findOrFail($id);
                 if (! $backend->enabled) {
                     throw new AaaInventoryException('Backend dinonaktifkan.');
+                }
+                if ($scheduled && ((int) $backend->auto_refresh_by !== (int) $actor->id
+                    || ! AaaAccess::allowed(User::find($actor->id)))) {
+                    throw new AaaInventoryException('Persetujuan refresh otomatis tidak berlaku.');
                 }
                 $digest = AaaEndpoint::digest($backend->mode, $backend->endpoint_key);
                 AaaLocalChangeService::expire();
@@ -118,13 +174,17 @@ final class AaaInventoryService
                 if ((clone $runs)->whereIn('status',['queued','running'])->exists()) {
                     throw new AaaInventoryException('Refresh inventaris masih aktif.');
                 }
+                if ($scheduled && (clone $runs)->where('backend_revision', $backend->revision)
+                    ->where('created_at', '>', now()->subMinutes(self::AUTO_REFRESH_MINUTES))->exists()) {
+                    throw new AaaInventoryException('Refresh otomatis belum jatuh tempo.');
+                }
                 $run = DB::table('aaa_inventory_runs')->insertGetId([
                     'aaa_backend_id'=>$id,'requested_by'=>$actor->id,'backend_revision'=>$backend->revision,
-                    'endpoint_digest'=>$digest,'status'=>'queued','created_at'=>now(),'updated_at'=>now(),
+                    'endpoint_digest'=>$digest,'status'=>'queued','source'=>$scheduled ? 'scheduled' : 'manual','created_at'=>now(),'updated_at'=>now(),
                 ]);
                 $backend->forceFill(['last_status'=>'queued'])->save();
                 Bus::dispatch(new RefreshAaaInventory($run));
-                app(ActivityLogger::class)->log('aaa.inventory_requested', $backend, [], ['run_id'=>$run],
+                app(ActivityLogger::class)->log('aaa.inventory_requested', $backend, [], ['run_id'=>$run,'source'=>$scheduled ? 'scheduled' : 'manual'],
                     'Pembacaan inventaris AAA diantrikan.', $actor->id);
                 return $run;
             });
@@ -153,6 +213,7 @@ final class AaaInventoryService
             $backend = AaaBackend::query()->find($run->aaa_backend_id);
             $actor = $run->requested_by ? User::find($run->requested_by) : null;
             if (! AaaAccess::allowed($actor) || ! $backend?->enabled || $backend->revision !== $run->backend_revision
+                || ($run->source === 'scheduled' && (int) $backend->auto_refresh_by !== (int) $run->requested_by)
                 || $run->created_at->lt(now()->subHour())) {
                 $this->finish($run, 'cancelled', 'Hak akses, konfigurasi atau masa berlaku antrean berubah.');
                 return true;
@@ -177,7 +238,8 @@ final class AaaInventoryService
                 // profile was recorded before commit.
                 $current = AaaBackend::query()->lockForUpdate()->find($backend->id);
                 $currentRun = AaaInventoryRun::query()->lockForUpdate()->find($run->id);
-                if (! $current?->enabled || $current->revision !== $run->backend_revision || $currentRun?->status !== 'running') {
+                if (! $current?->enabled || $current->revision !== $run->backend_revision || $currentRun?->status !== 'running'
+                    || ($run->source === 'scheduled' && (int) $current->auto_refresh_by !== (int) $run->requested_by)) {
                     throw new AaaInventoryException('Konfigurasi atau status refresh berubah; snapshot lama dipertahankan.');
                 }
                 // Entire snapshot succeeds or the previous snapshot remains.
