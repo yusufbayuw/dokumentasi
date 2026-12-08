@@ -454,6 +454,15 @@ class AaaInventoryWorkflowTest extends TestCase
         ]);
     }
 
+    private function refreshUmSnapshot(AaaBackend $backend, array $rows): void
+    {
+        $inventory = app(AaaInventoryService::class);
+        $run = $inventory->request($this->admin, $backend->id);
+        (new RefreshAaaInventory($run))->handle($inventory, $this->reader($rows));
+        $this->assertSame('success', DB::table('aaa_inventory_runs')->where('id', $run)->value('status'));
+        $this->assertTrue(AaaLocalChangeService::fresh($backend->refresh()));
+    }
+
     public function test_um_create_user_disabled_uses_separate_writer_and_replay_is_safe(): void
     {
         $backend=$this->umBackend();
@@ -550,12 +559,18 @@ class AaaInventoryWorkflowTest extends TestCase
             $this->assertSame('GET',$r->method());
             return Http::response($created?[['.id'=>'*A','name'=>$activeName]+$reply]:[],200);
         });
+        $snapshot = [];
         foreach($objects as [$category,$name,$input,$activePath,$want,$reply]) {
             $activeName=$name;$created=false;
-            $backend->forceFill(['last_status'=>'success','last_success_at'=>now()])->save();
+            $this->refreshUmSnapshot($backend, $snapshot);
             $id=$service->request($this->admin,$backend->id,$category,'create',null,['name'=>$name]+$input);
             $service->execute($id,app(AaaRouterLocalWriter::class));
             $this->assertSame('verified',AaaLocalChange::findOrFail($id)->status,$category);
+            $this->assertSame('needs_refresh', $backend->fresh()->last_status);
+            $snapshot[] = [
+                'category'=>$category,'external_key'=>hash('sha256','*A'),'name'=>$name,
+                'profile'=>null,'disabled'=>null,'um_details'=>$reply,
+            ];
         }
         $this->assertSame(3,$writes);
     }
@@ -588,7 +603,22 @@ class AaaInventoryWorkflowTest extends TestCase
         $id=$service->request($this->admin,$backend->id,'um_user','assign_profile',$entry,['profile'=>'ytb-um-plan']);
         $service->execute($id,$adapter);
         $this->assertSame('verified',AaaLocalChange::findOrFail($id)->status);
-        $backend->forceFill(['last_status'=>'success','last_success_at'=>now()])->save();
+        $this->assertSame('needs_refresh', $backend->fresh()->last_status);
+        try {
+            $service->request($this->admin,$backend->id,'um_user','assign_profile',$entry,['profile'=>'ytb-um-plan']);
+            $this->fail('A second mutation must require a successful refresh.');
+        } catch (AaaInventoryException $e) {
+            $this->assertStringContainsString('snapshot harus terbaru', $e->getMessage());
+        }
+        $this->refreshUmSnapshot($backend, [
+            ['category'=>'um_user','external_key'=>hash('sha256','*A'),'name'=>'staff-existing',
+                'profile'=>'staff-eap','disabled'=>true,'um_details'=>['shared-users'=>'1']],
+            ['category'=>'um_profile','external_key'=>hash('sha256','*C'),'name'=>'ytb-um-plan',
+                'profile'=>null,'disabled'=>null,'um_details'=>['validity'=>'7d','starts-when'=>'first-auth']],
+        ]);
+        // A successful refresh replaces snapshot rows; resolve the new local ID.
+        $entry = (int) DB::table('aaa_inventory_entries')->where('aaa_backend_id',$backend->id)
+            ->where('category','um_user')->where('name','staff-existing')->value('id');
         $next=$service->request($this->admin,$backend->id,'um_user','assign_profile',$entry,['profile'=>'ytb-um-plan']);
         $service->execute($next,$adapter);
         $this->assertSame('failed',AaaLocalChange::findOrFail($next)->status);
