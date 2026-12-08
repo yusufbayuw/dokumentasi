@@ -19,10 +19,13 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Http\Client\Request;
 use App\Services\ActivityLogger;
 use App\Support\AaaInventoryException;
+use App\Support\AaaUserManagerPolicy;
+use Filament\Facades\Filament;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Livewire\Livewire;
 use Mockery;
 use Tests\TestCase;
 
@@ -47,6 +50,7 @@ class AaaInventoryWorkflowTest extends TestCase
         (require database_path('migrations/2026_10_07_070000_create_breezy_sessions_table.php'))->up();
         (require database_path('migrations/2026_12_04_000005_create_aaa_inventory_tables.php'))->up();
         (require database_path('migrations/2026_12_04_000006_create_aaa_local_change_tables.php'))->up();
+        (require database_path('migrations/2026_12_05_000007_add_aaa_user_manager_details.php'))->up();
         DB::table('users')->insert([['id'=>1,'name'=>'Admin','is_active'=>true],['id'=>2,'name'=>'Operator','is_active'=>true]]);
         DB::table('roles')->insert(['id'=>1,'name'=>'super_admin','guard_name'=>'web']);
         DB::table('model_has_roles')->insert(['role_id'=>1,'model_type'=>User::class,'model_id'=>1]);
@@ -422,5 +426,305 @@ class AaaInventoryWorkflowTest extends TestCase
         $result = AaaLocalChange::findOrFail($id);
         $this->assertSame('cancelled',$result->status);
         $this->assertNull($result->secret);
+    }
+
+    private function umBackend(): AaaBackend
+    {
+        config(['aaa.user_manager_write_enabled'=>true,'aaa.user_manager_write_rules'=>['router'=>[
+            'network_only'=>true,'prefix'=>'ytb-um-',
+            'existing'=>['um_user'=>['staff-existing']],
+            'groups'=>['staff-eap'],'profiles'=>['ytb-um-plan'],'limitations'=>['ytb-um-limit'],
+            'group_presets'=>['ttls'],'protected'=>['emergency-user'],
+        ]]]);
+        $backend = app(AaaInventoryService::class)->save($this->admin,[
+            'name'=>'User Manager test','mode'=>'user_manager','endpoint_key'=>'router','username'=>'um-reader',
+            'new_password'=>'synthetic-reader-secret','enabled'=>true,
+        ]);
+        app(AaaLocalChangeService::class)->configureWriter($this->admin,$backend->id,[
+            'username'=>'um-writer','new_password'=>'synthetic-writer-secret','enabled'=>true,
+        ]);
+        $backend->forceFill(['last_status'=>'success','last_success_at'=>now()])->save();
+        return $backend;
+    }
+
+    private function umEntry(AaaBackend $backend,string $category,string $name,?string $group=null,?bool $disabled=null): int
+    {
+        return DB::table('aaa_inventory_entries')->insertGetId([
+            'aaa_backend_id'=>$backend->id,'category'=>$category,'external_key'=>hash('sha256','*A'),
+            'name'=>$name,'profile'=>$group,'disabled'=>$disabled,'um_details'=>json_encode(['shared-users'=>'1']),
+            'created_at'=>now(),'updated_at'=>now(),
+        ]);
+    }
+
+    public function test_um_row_action_requires_a_record(): void
+    {
+        $backend = $this->umBackend();
+        $entryId = $this->umEntry($backend, 'um_user', 'staff-existing', 'staff-eap', false);
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+
+        Livewire::test(AaaUserManager::class)
+            ->call('mountTableAction', 'reset_password')
+            ->assertOk()
+            ->assertSet('mountedTableActions', [])
+            ->assertNotDispatched('open-modal')
+            ->call('mountTableAction', 'reset_password', (string) $entryId)
+            ->assertSet('mountedTableActions', ['reset_password']);
+    }
+
+    private function refreshUmSnapshot(AaaBackend $backend, array $rows): void
+    {
+        $inventory = app(AaaInventoryService::class);
+        $run = $inventory->request($this->admin, $backend->id);
+        (new RefreshAaaInventory($run))->handle($inventory, $this->reader($rows));
+        $this->assertSame('success', DB::table('aaa_inventory_runs')->where('id', $run)->value('status'));
+        $this->assertTrue(AaaLocalChangeService::fresh($backend->refresh()));
+    }
+
+    public function test_um_create_user_disabled_uses_separate_writer_and_replay_is_safe(): void
+    {
+        $backend=$this->umBackend();
+        $service=app(AaaLocalChangeService::class);
+        $id=$service->request($this->admin,$backend->id,'um_user','create',null,[
+            'name'=>'ytb-um-guest','group'=>'staff-eap','shared_users'=>1,'new_password'=>'synthetic-user-password',
+        ]);
+        $this->assertStringNotContainsString('synthetic-user-password',DB::table('jobs')->value('payload'));
+        $this->assertNotSame('synthetic-user-password',DB::table('aaa_local_changes')->where('id',$id)->value('secret'));
+        $created=false;
+        $writes=0;
+        Http::preventStrayRequests();
+        Http::fake(function(Request $r) use($id,&$created,&$writes) {
+            $this->assertTrue($r->hasHeader('Authorization','Basic '.base64_encode('um-writer:synthetic-writer-secret')));
+            $path=parse_url($r->url(),PHP_URL_PATH);
+            if ($r->method()==='PUT') {
+                $writes++;
+                $this->assertSame('/rest/user-manager/user',$path);
+                $this->assertSame('true',$r['disabled']);
+                $this->assertSame('staff-eap',$r['group']);
+                $this->assertSame('1',$r['shared-users']);
+                $this->assertSame('synthetic-user-password',$r['password']);
+                $this->assertNull(DB::table('aaa_local_changes')->where('id',$id)->value('secret'));
+                $this->assertSame('sending',DB::table('aaa_local_changes')->where('id',$id)->value('status'));
+                $created=true;
+                return Http::response([],200);
+            }
+            $this->assertSame('GET',$r->method());
+            $this->assertStringNotContainsString('password',$r->url());
+            $this->assertStringNotContainsString('otp-secret',$r->url());
+            if ($path==='/rest/user-manager/user/group') {
+                return Http::response([['.id'=>'*B','name'=>'staff-eap','outer-auths'=>'eap-ttls','inner-auths'=>'ttls-pap']],200);
+            }
+            $this->assertSame('/rest/user-manager/user',$path);
+            return Http::response($created?[['.id'=>'*A','name'=>'ytb-um-guest','group'=>'staff-eap','disabled'=>'yes','shared-users'=>'1']]:[],200);
+        });
+        $local=Mockery::mock(AaaRouterLocalWriter::class);
+        $local->shouldNotReceive('apply');
+        $service->execute($id,$local);
+        $service->execute($id,$local);
+        $this->assertSame(1,$writes);
+        $this->assertSame('acknowledged',AaaLocalChange::findOrFail($id)->status);
+        $this->assertNull(AaaLocalChange::findOrFail($id)->secret);
+        $this->assertSame('needs_refresh',$backend->fresh()->last_status);
+    }
+
+    public function test_um_provisioning_requires_independent_network_only_policy_and_correct_category(): void
+    {
+        $backend=$this->umBackend();
+        $service=app(AaaLocalChangeService::class);
+        foreach ([
+            ['hotspot_user','ytb-um-guest','staff-eap'],
+            ['um_user','admin','staff-eap'],
+            ['um_user','ytb-um-guest','default-anonymous'],
+        ] as [$category,$name,$group]) {
+            try {
+                $service->request($this->admin,$backend->id,$category,'create',null,[
+                    'name'=>$name,'group'=>$group,'shared_users'=>1,'new_password'=>'synthetic-user-password',
+                ]);
+                $this->fail('Out-of-scope request accepted.');
+            } catch (AaaInventoryException $e) {
+                $this->assertNotSame('',$e->getMessage());
+            }
+        }
+        config(['aaa.user_manager_write_rules.router.network_only'=>false]);
+        $this->expectException(AaaInventoryException::class);
+        $service->request($this->admin,$backend->id,'um_user','create',null,[
+            'name'=>'ytb-um-guest','group'=>'staff-eap','shared_users'=>1,'new_password'=>'synthetic-user-password',
+        ]);
+    }
+
+    public function test_um_profile_group_and_limitation_creation_verify_metadata(): void
+    {
+        $backend=$this->umBackend();
+        $service=app(AaaLocalChangeService::class);
+        $objects=[
+            ['um_group','ytb-um-group',['preset'=>'ttls'],'/rest/user-manager/user/group',
+                ['outer-auths'=>'eap-ttls','inner-auths'=>'ttls-pap'],['outer-auths'=>'eap-ttls','inner-auths'=>'ttls-pap']],
+            ['um_profile','ytb-um-plan',['validity_days'=>7,'starts_when'=>'first-auth'],'/rest/user-manager/profile',
+                ['validity'=>'7d','starts-when'=>'first-auth'],['validity'=>'1w','starts-when'=>'first-auth']],
+            ['um_limitation','ytb-um-limit',['transfer_mb'=>10,'uptime_minutes'=>60],'/rest/user-manager/limitation',
+                ['transfer-limit'=>'10000000B','uptime-limit'=>'60m'],['transfer-limit'=>'10000000B','uptime-limit'=>'01:00:00']],
+        ];
+        $activePath='';$activeName='';$want=[];$reply=[];$created=false;$writes=0;
+        Http::preventStrayRequests();
+        Http::fake(function(Request $r) use(&$activePath,&$activeName,&$want,&$reply,&$created,&$writes) {
+            $this->assertSame($activePath,parse_url($r->url(),PHP_URL_PATH));
+            if ($r->method()==='PUT') {
+                $writes++;
+                $this->assertSame(['name'=>$activeName]+$want,$r->data());
+                $created=true;
+                return Http::response([],200);
+            }
+            $this->assertSame('GET',$r->method());
+            return Http::response($created?[['.id'=>'*A','name'=>$activeName]+$reply]:[],200);
+        });
+        $snapshot = [];
+        foreach($objects as [$category,$name,$input,$activePath,$want,$reply]) {
+            $activeName=$name;$created=false;
+            $this->refreshUmSnapshot($backend, $snapshot);
+            $id=$service->request($this->admin,$backend->id,$category,'create',null,['name'=>$name]+$input);
+            $service->execute($id,app(AaaRouterLocalWriter::class));
+            $this->assertSame('verified',AaaLocalChange::findOrFail($id)->status,$category);
+            $this->assertSame('needs_refresh', $backend->fresh()->last_status);
+            $snapshot[] = [
+                'category'=>$category,'external_key'=>hash('sha256','*A'),'name'=>$name,
+                'profile'=>null,'disabled'=>null,'um_details'=>$reply,
+            ];
+        }
+        $this->assertSame(3,$writes);
+    }
+
+    public function test_um_profile_assignment_creates_one_link_and_refuses_duplicates(): void
+    {
+        $backend=$this->umBackend();
+        $entry=$this->umEntry($backend,'um_user','staff-existing','staff-eap',true);
+        $service=app(AaaLocalChangeService::class);
+        $assigned=false;$writes=0;
+        Http::preventStrayRequests();
+        Http::fake(function(Request $r) use(&$assigned,&$writes) {
+            $path=parse_url($r->url(),PHP_URL_PATH);
+            if ($r->method()==='PUT') {
+                $writes++;
+                $this->assertSame('/rest/user-manager/user-profile',$path);
+                $this->assertSame(['user'=>'staff-existing','profile'=>'ytb-um-plan'],$r->data());
+                $assigned=true;
+                return Http::response([],200);
+            }
+            $this->assertSame('GET',$r->method());
+            return Http::response(match($path) {
+                '/rest/user-manager/user'=>[['.id'=>'*A','name'=>'staff-existing','group'=>'staff-eap','disabled'=>'true','shared-users'=>'1']],
+                '/rest/user-manager/user/group'=>[['.id'=>'*B','name'=>'staff-eap']],
+                '/rest/user-manager/profile'=>[['.id'=>'*C','name'=>'ytb-um-plan','validity'=>'7d','starts-when'=>'first-auth']],
+                '/rest/user-manager/user-profile'=>$assigned?[['.id'=>'*D','user'=>'staff-existing','profile'=>'ytb-um-plan']]:[],
+            },200);
+        });
+        $adapter=app(AaaRouterLocalWriter::class);
+        $id=$service->request($this->admin,$backend->id,'um_user','assign_profile',$entry,['profile'=>'ytb-um-plan']);
+        $service->execute($id,$adapter);
+        $this->assertSame('verified',AaaLocalChange::findOrFail($id)->status);
+        $this->assertSame('needs_refresh', $backend->fresh()->last_status);
+        try {
+            $service->request($this->admin,$backend->id,'um_user','assign_profile',$entry,['profile'=>'ytb-um-plan']);
+            $this->fail('A second mutation must require a successful refresh.');
+        } catch (AaaInventoryException $e) {
+            $this->assertStringContainsString('snapshot harus terbaru', $e->getMessage());
+        }
+        $this->refreshUmSnapshot($backend, [
+            ['category'=>'um_user','external_key'=>hash('sha256','*A'),'name'=>'staff-existing',
+                'profile'=>'staff-eap','disabled'=>true,'um_details'=>['shared-users'=>'1']],
+            ['category'=>'um_profile','external_key'=>hash('sha256','*C'),'name'=>'ytb-um-plan',
+                'profile'=>null,'disabled'=>null,'um_details'=>['validity'=>'7d','starts-when'=>'first-auth']],
+        ]);
+        // A successful refresh replaces snapshot rows; resolve the new local ID.
+        $entry = (int) DB::table('aaa_inventory_entries')->where('aaa_backend_id',$backend->id)
+            ->where('category','um_user')->where('name','staff-existing')->value('id');
+        $next=$service->request($this->admin,$backend->id,'um_user','assign_profile',$entry,['profile'=>'ytb-um-plan']);
+        $service->execute($next,$adapter);
+        $this->assertSame('failed',AaaLocalChange::findOrFail($next)->status);
+        $this->assertSame(1,$writes);
+    }
+
+    public function test_um_limitation_link_checks_no_assigned_users_and_full_week_readback(): void
+    {
+        $backend=$this->umBackend();
+        $entry=$this->umEntry($backend,'um_profile','ytb-um-plan');
+        $service=app(AaaLocalChangeService::class);
+        $inUse=true;$linked=false;$writes=0;
+        Http::preventStrayRequests();
+        Http::fake(function(Request $r) use(&$inUse,&$linked,&$writes) {
+            $path=parse_url($r->url(),PHP_URL_PATH);
+            if ($r->method()==='PUT') {
+                $this->assertSame('/rest/user-manager/profile-limitation',$path);
+                $this->assertSame('0s',$r['from-time']);
+                $this->assertSame('23h59m59s',$r['till-time']);
+                $writes++;$linked=true;
+                return Http::response([],200);
+            }
+            $this->assertSame('GET',$r->method());
+            return Http::response(match($path) {
+                '/rest/user-manager/profile'=>[['.id'=>'*A','name'=>'ytb-um-plan','validity'=>'7d','starts-when'=>'first-auth']],
+                '/rest/user-manager/limitation'=>[['.id'=>'*B','name'=>'ytb-um-limit','transfer-limit'=>'10000000B','uptime-limit'=>'1h']],
+                '/rest/user-manager/user-profile'=>$inUse?[['.id'=>'*C','user'=>'someone','profile'=>'ytb-um-plan']]:[],
+                '/rest/user-manager/profile-limitation'=>$linked?[['.id'=>'*D','profile'=>'ytb-um-plan','limitation'=>'ytb-um-limit',
+                    'from-time'=>'00:00:00','till-time'=>'23:59:59','weekdays'=>'monday,tuesday,wednesday,thursday,friday,saturday,sunday']]:[],
+            },200);
+        });
+        $adapter=app(AaaRouterLocalWriter::class);
+        $id=$service->request($this->admin,$backend->id,'um_profile','attach_limitation',$entry,['limitation'=>'ytb-um-limit']);
+        $service->execute($id,$adapter);
+        $this->assertSame('failed',AaaLocalChange::findOrFail($id)->status);
+        $this->assertSame(0,$writes);
+        $inUse=false;
+        $next=$service->request($this->admin,$backend->id,'um_profile','attach_limitation',$entry,['limitation'=>'ytb-um-limit']);
+        $service->execute($next,$adapter);
+        $this->assertSame('verified',AaaLocalChange::findOrFail($next)->status);
+        $this->assertSame(1,$writes);
+    }
+
+    public function test_um_edit_does_not_overwrite_changed_shared_user_count(): void
+    {
+        $backend=$this->umBackend();
+        $entry=$this->umEntry($backend,'um_user','staff-existing','staff-eap',false);
+        $service=app(AaaLocalChangeService::class);
+        $id=$service->request($this->admin,$backend->id,'um_user','edit',$entry,['group'=>'staff-eap','shared_users'=>2]);
+        Http::preventStrayRequests();
+        Http::fake(function(Request $r) {
+            $this->assertSame('GET',$r->method());
+            return Http::response([['.id'=>'*A','name'=>'staff-existing','group'=>'staff-eap','disabled'=>'false','shared-users'=>'3']],200);
+        });
+        $service->execute($id,app(AaaRouterLocalWriter::class));
+        $result=AaaLocalChange::findOrFail($id);
+        $this->assertSame('failed',$result->status);
+        $this->assertStringContainsString('Jumlah sesi berubah',$result->message);
+        Http::assertSentCount(1);
+    }
+
+    public function test_um_write_policy_revocation_cancels_send_and_clears_secret(): void
+    {
+        $backend=$this->umBackend();
+        $service=app(AaaLocalChangeService::class);
+        $id=$service->request($this->admin,$backend->id,'um_user','create',null,[
+            'name'=>'ytb-um-guest','group'=>'staff-eap','shared_users'=>1,'new_password'=>'synthetic-password',
+        ]);
+        config(['aaa.user_manager_write_enabled'=>false]);
+        Http::preventStrayRequests();
+        Http::fake();
+        $service->execute($id,app(AaaRouterLocalWriter::class));
+        $result=AaaLocalChange::findOrFail($id);
+        $this->assertSame('failed',$result->status);
+        $this->assertNull($result->secret);
+        Http::assertNothingSent();
+    }
+
+    public function test_um_normalized_duration_and_byte_readback(): void
+    {
+        foreach (['1w','7d','7d00:00:00','168h'] as $value) {
+            $this->assertSame(604800,AaaUserManagerPolicy::seconds($value));
+        }
+        $this->assertSame(0,AaaUserManagerPolicy::seconds('0s'));
+        $this->assertNull(AaaUserManagerPolicy::seconds('unlimited'));
+        $this->assertNull(AaaUserManagerPolicy::seconds('00:99:00'));
+        $this->assertSame(10000000,AaaUserManagerPolicy::bytes('10000000B'));
+        $this->assertSame(1048576,AaaUserManagerPolicy::bytes('1MiB'));
+        $this->assertNull(AaaUserManagerPolicy::bytes('unlimited'));
     }
 }

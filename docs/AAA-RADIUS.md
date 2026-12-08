@@ -1,6 +1,6 @@
 # AAA & RADIUS Management — Phase 1
 
-This feature adds three separate inventory modes in one Filament menu: MikroTik Local, MikroTik User Manager and FreeRADIUS. For the separately enabled Phase 2 local provisioning feature, see [AAA-MIKROTIK-LOCAL.md](AAA-MIKROTIK-LOCAL.md). It is disabled by default, and does not modify existing Hotspot or NAC EAP-TLS code, RouterOS configurations, RADIUS authentication, or network users. It is a control-plane inventory, NOT a RADIUS server or authentication test. Provisioning, user password changes, unified user assignments, profiles/policy editing, accounting, sessions, migration/cutover and automated refresh remain future phases.
+This feature adds three separate inventory modes in one Filament menu: MikroTik Local, MikroTik User Manager and FreeRADIUS. For separately enabled provisioning see [AAA-MIKROTIK-LOCAL.md](AAA-MIKROTIK-LOCAL.md) and [AAA-USER-MANAGER.md](AAA-USER-MANAGER.md). It is disabled by default, and does not modify existing Hotspot or NAC EAP-TLS code, RouterOS configurations, RADIUS authentication, or network users. It is a control-plane inventory, NOT a RADIUS server or authentication test. Provisioning, user password changes, unified user assignments, profiles/policy editing, accounting, sessions, migration/cutover and automated refresh remain future phases.
 
 ## Prepare
 

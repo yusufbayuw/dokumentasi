@@ -18,6 +18,14 @@ class AaaInventoryReader
 {
     public const MAX_ROWS = 5000;
     public const MAX_BYTES = 4 * 1024 * 1024;
+    public const UM_DETAILS = [
+        'um_user'=>['shared-users'],
+        'um_group'=>['outer-auths','inner-auths'],
+        'um_profile'=>['validity','starts-when'],
+        'um_limitation'=>['transfer-limit','uptime-limit'],
+        'um_assignment'=>['state','end-time'],
+        'um_profile_limitation'=>['from-time','till-time','weekdays'],
+    ];
     public const ROUTER_DATASETS = [
         'mikrotik_local' => [
             'hotspot_user' => ['/rest/ip/hotspot/user', 'name', 'profile', 'disabled'],
@@ -33,6 +41,7 @@ class AaaInventoryReader
             'um_profile' => ['/rest/user-manager/profile', 'name', null, null],
             'um_limitation' => ['/rest/user-manager/limitation', 'name', null, null],
             'um_assignment' => ['/rest/user-manager/user-profile', 'user', 'profile', null],
+            'um_profile_limitation' => ['/rest/user-manager/profile-limitation', 'profile', 'limitation', null],
         ],
     ];
 
@@ -72,7 +81,8 @@ class AaaInventoryReader
         $result = [];
         foreach (self::ROUTER_DATASETS[$mode] as $category => [$path, $nameField, $profileField, $disabledField]) {
             $rate = in_array($category, ['hotspot_profile','ppp_profile'], true);
-            $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField, $rate ? 'rate-limit' : null])));
+            $details = self::UM_DETAILS[$category] ?? [];
+            $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField, $rate ? 'rate-limit' : null, ...$details])));
             $response = $client->get($path, ['.proplist' => implode(',', $projection)]);
             $stream = $response->toPsrResponse()->getBody();
             if (! $response->successful()) {
@@ -103,7 +113,7 @@ class AaaInventoryReader
                 $disabled = null;
                 if ($disabledField !== null && array_key_exists($disabledField, $row)) {
                     $disabled = match ($row[$disabledField]) {
-                        true, 'true' => true, false, 'false' => false,
+                        true, 'true', 'yes' => true, false, 'false', 'no' => false,
                         default => throw new AaaInventoryException('Status record RouterOS tidak valid.'),
                     };
                 }
@@ -115,6 +125,19 @@ class AaaInventoryReader
                         throw new AaaInventoryException('Rate limit pada snapshot tidak valid.');
                     }
                     $entry['rate_limit'] = $value;
+                }
+                if ($details !== []) {
+                    $entry['um_details'] = [];
+                    foreach ($details as $field) {
+                        $value = $row[$field] ?? null;
+                        if ($value === null) {
+                            continue;
+                        }
+                        if ((! is_string($value) && ! is_int($value)) || strlen((string)$value)>255 || preg_match('/[\x00-\x1f\x7f]/',(string)$value)) {
+                            throw new AaaInventoryException('Metadata User Manager tidak valid.');
+                        }
+                        $entry['um_details'][$field] = (string)$value;
+                    }
                 }
                 $result[] = $entry;
             }

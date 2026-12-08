@@ -6,7 +6,6 @@ use App\Models\AaaBackend;
 use App\Models\Device;
 use App\Services\AaaInventoryService;
 use App\Services\AaaLocalChangeService;
-use App\Support\AaaLocalPolicy;
 use App\Support\AaaEndpoint;
 use App\Support\AaaInventoryException;
 use Filament\Actions\Action;
@@ -87,8 +86,8 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                 Tables\Columns\TextColumn::make('device.nama')->label('CMDB')->placeholder('—'),
                 Tables\Columns\TextColumn::make('endpoint_key')->label('Endpoint')->searchable(),
                 Tables\Columns\IconColumn::make('enabled')->label('Aktif')->boolean(),
-                Tables\Columns\TextColumn::make('writer_state')->label('Provisioning lokal')->badge()
-                    ->state(fn (AaaBackend $record)=>$record->mode !== 'mikrotik_local' ? '—' : (AaaLocalPolicy::configured($record,auth()->user()) && $record->localWriter?->enabled ? 'Aktif' : 'Read-only'))
+                Tables\Columns\TextColumn::make('writer_state')->label('Provisioning')->badge()
+                    ->state(fn (AaaBackend $record)=>! in_array($record->mode,['mikrotik_local','user_manager'],true) ? '—' : (AaaLocalChangeService::policy($record)::configured($record,auth()->user()) && $record->localWriter?->enabled ? 'Aktif' : 'Read-only'))
                     ->color(fn ($state)=>$state==='Aktif'?'warning':'gray'),
                 Tables\Columns\TextColumn::make('last_status')->label('Refresh terakhir')->badge()->placeholder('Belum diuji')
                     ->color(fn ($state)=>match($state){'success'=>'success','failed'=>'danger','queued','running'=>'info',default=>'gray'}),
@@ -120,14 +119,14 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                         }
                     }),
                 Tables\Actions\Action::make('configureWriter')->label('Akun Layanan Write')->icon('heroicon-o-lock-closed')->color('warning')
-                    ->visible(fn(AaaBackend $record)=>AaaLocalPolicy::configured($record,auth()->user()))
-                    ->modalDescription('Akun layanan terpisah untuk provisioning lokal. Tidak boleh memakai admin atau akun inventory. Aktifkan hanya setelah uji staging.')
+                    ->visible(fn(AaaBackend $record)=>AaaLocalChangeService::policy($record)::configured($record,auth()->user()))
+                    ->modalDescription('Akun layanan terpisah untuk provisioning backend ini. Tidak boleh memakai admin atau akun inventory. Aktifkan hanya setelah uji staging.')
                     ->fillForm(fn(AaaBackend $record)=>['username'=>$record->localWriter?->username,'enabled'=>$record->localWriter?->enabled??false,'new_password'=>null])
                     ->form(fn(AaaBackend $record)=>[
                         TextInput::make('username')->label('Username akun write')->required()->maxLength(191),
                         TextInput::make('new_password')->label('Password akun write')->password()->autocomplete('new-password')->maxLength(1024)
                             ->required($record->localWriter===null)->helperText('Kosongkan untuk mempertahankan password lama.'),
-                        Toggle::make('enabled')->label('Aktifkan provisioning lokal')->default(false),
+                        Toggle::make('enabled')->label('Aktifkan provisioning')->default(false),
                     ])
                     ->action(function(AaaBackend $record,array $data,Tables\Actions\Action $action): void {
                         abort_unless(static::canAccess(),403);

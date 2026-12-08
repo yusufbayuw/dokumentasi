@@ -19,12 +19,13 @@ class AaaInventoryEntry extends Model
         'um_profile' => 'User Manager Profiles',
         'um_limitation' => 'User Manager Limitations',
         'um_assignment' => 'User Manager User Profiles',
+        'um_profile_limitation' => 'User Manager Profile Limitations',
         'radius_user' => 'RADIUS SQL Users',
         'radius_group' => 'RADIUS SQL Groups',
         'radius_membership' => 'RADIUS Group Memberships',
     ];
 
-    protected $casts = ['disabled' => 'boolean'];
+    protected $casts = ['disabled' => 'boolean', 'um_details' => 'array'];
 
     public function backend(): BelongsTo
     {
