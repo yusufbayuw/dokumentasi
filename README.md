@@ -1,6 +1,6 @@
 # Dokumentasi ICT YTB
 
-Sistem internal **ICT CMDB + IPAM + Network Topology + Infrastructure Monitoring + Asset Lifecycle + Maintenance Operations** berbasis Laravel 10 dan Filament 3.
+Sistem internal **ICT CMDB + IPAM + Network Topology + Infrastructure Monitoring + Asset Lifecycle + Maintenance Operations** berbasis Laravel 12 dan Filament 3.
 
 ## Model Data Utama
 
@@ -40,7 +40,7 @@ DeviceInterface ───── DeviceConnection ───── DeviceInterface
 
 ## Persyaratan Production
 
-- PHP 8.1+
+- PHP 8.2+ (PHP 8.4 direkomendasikan untuk instalasi baru)
 - MySQL / MariaDB
 - Composer
 - Node.js + NPM
@@ -154,11 +154,11 @@ Backup operasional harus mencakup database, `storage/public`, `APP_KEY`, dan kon
 
 ## Quality Guard / CI
 
-GitHub Actions menjalankan PHP syntax lint, Composer validation/install, test suite, dan frontend build. Regression test harus terus diperluas sebelum framework upgrade besar.
+GitHub Actions menjalankan PHP syntax lint, Composer validation/install, test suite pada PHP 8.2 dan 8.4, audit dependency Composer wajib lulus, dan frontend build.
 
 ## Upgrade Framework
 
-Laravel 10 + Filament 3 dipertahankan pada hardening ini agar perubahan domain tidak bercampur dengan breaking framework upgrade. Setelah regression suite stabil, lakukan dependency compatibility audit dan upgrade dalam PR terpisah.
+Modernisasi keamanan menggunakan Laravel 12 dengan Filament 3. PHP 8.1 tidak lagi didukung. Sebelum upgrade instalasi existing, pastikan PHP FPM, CLI, Composer, scheduler, dan seluruh queue worker menggunakan PHP 8.2 atau lebih baru dengan ekstensi yang diperlukan (termasuk SNMP, sockets, PCNTL untuk worker, dan driver database). Uji pada staging dengan salinan database yang aman, backup database, simpan APP_KEY existing, dan siapkan rollback kode, lockfile, serta runtime PHP. Gunakan composer install sesuai lockfile, bukan composer update di production. Jalankan perintah deployment di atas setelah kesiapan runtime terverifikasi. Jangan generate ulang APP_KEY pada instalasi existing.
 
 
 ## Network Access Control (NAC) — Fase 1

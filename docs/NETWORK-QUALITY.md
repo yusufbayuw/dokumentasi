@@ -272,10 +272,10 @@ the database and must be entered again if switching back.
   Setting SNMP_V2C_ENABLED to false leaves existing v3 polling active
   and stops dispatch/collection of v2c measurements. This flag is OFF
   by default even if SNMPv3 monitoring is enabled.
-- For aaPanel production using **PHP 8.1**, ensure the same CLI binary is
+- For aaPanel production using **PHP 8.2 or newer**, ensure the same CLI binary is
   used by the queue worker and the extension is enabled:
 
-  /www/server/php/81/bin/php -r 'echo extension_loaded("snmp") ? "OK" : "MISSING";'
+  /www/server/php/82/bin/php -r 'echo extension_loaded("snmp") ? "OK" : "MISSING";'
 
   No additional Python package, Cron task or Supervisor program is needed
   for v2c: it uses the existing network-quality queue worker.
@@ -345,13 +345,13 @@ as historical reference; its legacy polling job is OFF by default.
   'Complete' does not imply manufacturer-hidden, unauthorised or non-SNMP
   device properties have been retrieved.
 
-### Production rollout - aaPanel with PHP 8.1
+### Production rollout - aaPanel with PHP 8.2 or newer
 
 1. Back up database. Deploy the code and run additive migrations (profile
-   diagnostic fields and new snapshot/OID tables) as www using the PHP 8.1
+   diagnostic fields and new snapshot/OID tables) as www using the selected PHP 8.2+
    CLI, then rebuild config cache and restart network-quality worker.
 2. Confirm the same worker binary has PHP SNMP:
-   /www/server/php/81/bin/php -m | grep -i snmp
+   /www/server/php/82/bin/php -m | grep -i snmp
 3. Use these conservative starting values:
 
    NETWORK_QUALITY_ENABLED=true
