@@ -97,6 +97,7 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                 Tables\Filters\TernaryFilter::make('enabled'),
             ])->actions([
                 Tables\Actions\Action::make('configure')->label('Pengaturan')->icon('heroicon-o-cog-6-tooth')
+                    ->visible(fn (?AaaBackend $record): bool => $record !== null)
                     ->form(fn (AaaBackend $record): array => self::schema($record))
                     ->fillForm(fn (AaaBackend $record): array => [
                         'name'=>$record->name,'device_id'=>$record->device_id,'mode'=>$record->mode,
@@ -119,7 +120,7 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                         }
                     }),
                 Tables\Actions\Action::make('configureWriter')->label('Akun Layanan Write')->icon('heroicon-o-lock-closed')->color('warning')
-                    ->visible(fn(AaaBackend $record)=>AaaLocalChangeService::policy($record)::configured($record,auth()->user()))
+                    ->visible(fn(?AaaBackend $record)=>$record!==null && AaaLocalChangeService::policy($record)::configured($record,auth()->user()))
                     ->modalDescription('Akun layanan terpisah untuk provisioning backend ini. Tidak boleh memakai admin atau akun inventory. Aktifkan hanya setelah uji staging.')
                     ->fillForm(fn(AaaBackend $record)=>['username'=>$record->localWriter?->username,'enabled'=>$record->localWriter?->enabled??false,'new_password'=>null])
                     ->form(fn(AaaBackend $record)=>[
@@ -142,7 +143,7 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                         }
                     }),
                 Tables\Actions\Action::make('refreshInventory')->label('Test & Refresh')->icon('heroicon-o-arrow-path')
-                    ->visible(fn (AaaBackend $record): bool => $record->enabled)
+                    ->visible(fn (?AaaBackend $record): bool => $record !== null && $record->enabled)
                     ->requiresConfirmation()->modalDescription('Baca daftar akun dan profil dari backend ini. Tidak ada perubahan pada router atau database RADIUS.')
                     ->action(function (AaaBackend $record): void {
                         abort_unless(static::canAccess(), 403);

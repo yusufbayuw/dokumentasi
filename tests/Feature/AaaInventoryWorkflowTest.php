@@ -263,6 +263,24 @@ class AaaInventoryWorkflowTest extends TestCase
         ]);
     }
 
+    public function test_backend_row_actions_require_a_record(): void
+    {
+        $backend = $this->localBackend();
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+
+        $page = Livewire::test(AaaBackendConnections::class);
+        foreach (['configure', 'configureWriter', 'refreshInventory'] as $operation) {
+            $page->call('mountTableAction', $operation)
+                ->assertOk()
+                ->assertSet('mountedTableActions', [])
+                ->assertNotDispatched('open-modal')
+                ->assertTableActionVisible($operation, $backend);
+        }
+        $page->call('mountTableAction', 'refreshInventory', (string) $backend->id)
+            ->assertSet('mountedTableActions', ['refreshInventory']);
+    }
+
     public function test_local_row_action_requires_a_record(): void
     {
         $backend = $this->localBackend();
