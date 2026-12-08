@@ -205,6 +205,8 @@ class OperationalDashboardTest extends TestCase
         $this->assertStringContainsString('3/30 hari memiliki data', $report['rows'][0]['cells'][2]['detail']);
         $html = view('filament.pages.modals.operational-report', $report)->render();
         $this->assertStringContainsString('75,00% terjangkau', $html);
+        $this->assertStringContainsString('lg:grid-cols-[--cols-lg]', $html);
+        $this->assertStringContainsString('--cols-lg: repeat(3, minmax(0, 1fr))', $html);
         $this->assertStringNotContainsString('Operasi fingerprint', $html);
     }
 
