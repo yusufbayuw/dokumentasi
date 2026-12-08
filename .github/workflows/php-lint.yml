@@ -60,7 +60,9 @@ jobs:
           CACHE_DRIVER: array
           QUEUE_CONNECTION: sync
           SESSION_DRIVER: array
-        run: php artisan test
+        run: |
+          touch .env.testing
+          php artisan test
 
       - name: Dependency security audit
         run: composer audit --locked
