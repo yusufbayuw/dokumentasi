@@ -155,7 +155,7 @@ class AaaUserManager extends AaaInventoryPage
             'attach_limitation'=>['Attach Limitation','heroicon-o-link','primary','Hanya profile namespace khusus tanpa penugasan ke user. Limitation berlaku setiap hari.'],
         ] as $operation=>[$label,$icon,$color,$description]) {
             $action = Tables\Actions\Action::make($operation)->label($label)->icon($icon)->color($color)
-                ->visible(fn(AaaInventoryEntry $record)=>self::rowAllowed($record,$operation))
+                ->visible(fn(?AaaInventoryEntry $record)=>$record!==null && self::rowAllowed($record,$operation))
                 ->modalHeading(fn(AaaInventoryEntry $record)=>$label.': '.$record->name)
                 ->modalDescription($description)->requiresConfirmation()
                 ->action(function(AaaInventoryEntry $record,array $data,Tables\Actions\Action $action) use($operation):void {

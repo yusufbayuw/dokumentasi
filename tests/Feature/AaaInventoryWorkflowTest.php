@@ -20,10 +20,12 @@ use Illuminate\Http\Client\Request;
 use App\Services\ActivityLogger;
 use App\Support\AaaInventoryException;
 use App\Support\AaaUserManagerPolicy;
+use Filament\Facades\Filament;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Livewire\Livewire;
 use Mockery;
 use Tests\TestCase;
 
@@ -452,6 +454,22 @@ class AaaInventoryWorkflowTest extends TestCase
             'name'=>$name,'profile'=>$group,'disabled'=>$disabled,'um_details'=>json_encode(['shared-users'=>'1']),
             'created_at'=>now(),'updated_at'=>now(),
         ]);
+    }
+
+    public function test_um_row_action_requires_a_record(): void
+    {
+        $backend = $this->umBackend();
+        $entryId = $this->umEntry($backend, 'um_user', 'staff-existing', 'staff-eap', false);
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+
+        Livewire::test(AaaUserManager::class)
+            ->call('mountTableAction', 'reset_password')
+            ->assertOk()
+            ->assertSet('mountedTableActions', [])
+            ->assertNotDispatched('open-modal')
+            ->call('mountTableAction', 'reset_password', (string) $entryId)
+            ->assertSet('mountedTableActions', ['reset_password']);
     }
 
     private function refreshUmSnapshot(AaaBackend $backend, array $rows): void
