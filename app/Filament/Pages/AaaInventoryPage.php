@@ -4,6 +4,7 @@ namespace App\Filament\Pages;
 
 use App\Models\AaaBackend;
 use App\Models\AaaInventoryEntry;
+use App\Support\AaaEndpoint;
 use Filament\Tables;
 use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
@@ -19,9 +20,19 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
     public function table(Table $table): Table
     {
         abort_unless(static::canAccess(), 403);
+        $categories = static::$categories;
+        $accountingEndpoints = static::$mode === 'freeradius'
+            ? array_keys(AaaEndpoint::options('freeradius', accounting: true))
+            : [];
+        $openAccounting = AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN;
+        if ($accountingEndpoints !== []) {
+            $categories[] = $openAccounting;
+        }
         return $table->query(AaaInventoryEntry::query()
                 ->whereHas('backend', fn ($q)=>$q->where('mode',static::$mode))
-                ->whereIn('category', static::$categories)
+                ->whereIn('category', $categories)
+                ->when($accountingEndpoints, fn ($q) => $q->where(fn ($q) => $q->where('category', '!=', $openAccounting)
+                    ->orWhereHas('backend', fn ($q) => $q->whereIn('endpoint_key', $accountingEndpoints))))
                 ->with(['backend:id,name,mode,enabled,last_status,last_success_at,endpoint_key,username','backend.localWriter:aaa_backend_id,username,enabled']))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Nama user / profil')->searchable()->sortable(),
@@ -34,8 +45,14 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
                         ->map(fn($value,$key)=>$key.': '.$value)->implode(' · '))
                     ->placeholder('—')->visible(static::$mode==='user_manager')->toggleable(),
                 Tables\Columns\TextColumn::make('account_state')->label('Status tercatat')->badge()
-                    ->state(fn (AaaInventoryEntry $record)=>$record->disabled === null ? 'Tidak diketahui' : ($record->disabled ? 'Disabled' : 'Enabled'))
+                    ->state(fn (AaaInventoryEntry $record) => match (true) {
+                        $record->category === $openAccounting => null,
+                        $record->disabled === null => 'Tidak diketahui',
+                        default => $record->disabled ? 'Disabled' : 'Enabled',
+                    })
                     ->color(fn ($state)=>match($state){'Enabled'=>'success','Disabled'=>'danger',default=>'gray'}),
+                Tables\Columns\TextColumn::make('accounting_updated_at')->label('Pembaruan accounting terakhir')
+                    ->placeholder('—')->visible($accountingEndpoints !== []),
                 Tables\Columns\TextColumn::make('updated_at')->label('Waktu snapshot')->dateTime('d/m/Y H:i')->sortable(),
                 Tables\Columns\TextColumn::make('freshness')->label('Kualitas snapshot')->badge()
                     ->state(fn (AaaInventoryEntry $record)=>$record->backend?->enabled
@@ -43,7 +60,7 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
                         && $record->backend?->last_success_at?->gte(now()->subHour()) ? 'Terbaru' : 'Perlu refresh')
                     ->color(fn ($state)=>$state === 'Terbaru' ? 'success' : 'warning'),
             ])->filters([
-                Tables\Filters\SelectFilter::make('category')->label('Jenis')->options(array_intersect_key(AaaInventoryEntry::CATEGORIES, array_flip(static::$categories))),
+                Tables\Filters\SelectFilter::make('category')->label('Jenis')->options(array_intersect_key(AaaInventoryEntry::CATEGORIES, array_flip($categories))),
                 Tables\Filters\SelectFilter::make('aaa_backend_id')->label('Backend')
                     ->options(fn ()=>AaaBackend::query()->where('mode',static::$mode)->orderBy('name')->pluck('name','id'))->searchable()->preload(),
             ])->defaultSort('name')->paginated([10,25,50,100])

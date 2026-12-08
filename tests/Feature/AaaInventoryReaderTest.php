@@ -3,12 +3,15 @@
 namespace Tests\Feature;
 
 use App\Models\AaaBackend;
+use App\Models\AaaInventoryEntry;
 use App\Services\AaaInventoryReader;
 use App\Support\AaaEndpoint;
 use App\Support\AaaInventoryException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use PDO;
+use PDOException;
+use PDOStatement;
 use Tests\TestCase;
 
 class AaaInventoryReaderTest extends TestCase
@@ -102,6 +105,87 @@ class AaaInventoryReaderTest extends TestCase
 
     public function test_radius_reads_names_and_memberships_without_selecting_secrets(): void
     {
+        $reader = $this->radiusReader($this->radiusFixture());
+        $baseline = AaaEndpoint::digest('freeradius', 'radius');
+        $rows = $reader->read($this->backend('freeradius'));
+        $inventory = collect($rows);
+        $this->assertCount(3, $inventory->where('category', 'radius_user'));
+        $this->assertCount(3, $inventory->where('category', 'radius_group'));
+        $this->assertCount(2, $inventory->where('category', 'radius_membership'));
+        $this->assertTrue($inventory->every(fn ($row) => $row['disabled'] === null));
+
+        foreach ([false, 'true'] as $disabled) {
+            config(['aaa.endpoints.radius.accounting' => $disabled]);
+            $this->assertSame($baseline, AaaEndpoint::digest('freeradius', 'radius'));
+            $this->assertSame($rows, $reader->read($this->backend('freeradius')));
+        }
+    }
+
+    public function test_opted_in_radius_reads_only_open_accounting_metadata(): void
+    {
+        $pdo = $this->radiusFixture();
+        $pdo->exec('CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, acctupdatetime TEXT, groupname TEXT, acctstoptime TEXT)');
+        $pdo->exec("INSERT INTO radacct VALUES
+            (10, 'alice', '2026-12-08 01:02:03', 'staff', NULL),
+            (11, 'alice', NULL, '', NULL),
+            (12, 'bob', NULL, NULL, '2026-12-08 01:02:03')");
+        $pdo->exec('PRAGMA query_only = ON');
+        $baseline = AaaEndpoint::digest('freeradius', 'radius');
+        config(['aaa.endpoints.radius.accounting' => true]);
+        $this->assertNotSame($baseline, AaaEndpoint::digest('freeradius', 'radius'));
+
+        $rows = collect($this->radiusReader($pdo)->read($this->backend('freeradius')));
+        $category = AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN;
+        $this->assertCount(10, $rows);
+        $this->assertEqualsCanonicalizing([
+            ['category' => $category, 'external_key' => hash('sha256', '10'), 'name' => 'alice',
+                'profile' => 'staff', 'disabled' => null, 'accounting_updated_at' => '2026-12-08 01:02:03'],
+            ['category' => $category, 'external_key' => hash('sha256', '11'), 'name' => 'alice',
+                'profile' => null, 'disabled' => null, 'accounting_updated_at' => null],
+        ], $rows->where('category', $category)->values()->all());
+    }
+
+    public function test_radius_accounting_supports_stock_schema_without_groupname(): void
+    {
+        config(['aaa.endpoints.radius.accounting' => true]);
+        $fixture = $this->radiusFixture();
+        $fixture->exec('CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, acctupdatetime TEXT, acctstoptime TEXT)');
+        $fixture->exec("INSERT INTO radacct VALUES (10, 'alice', NULL, NULL)");
+        $pdo = $this->createMock(PDO::class);
+        $pdo->expects($this->exactly(5))->method('query')->willReturnCallback(function (string $sql) use ($fixture) {
+            if (str_contains($sql, 'acctupdatetime, groupname FROM radacct')) {
+                $exception = new PDOException('Synthetic unknown column');
+                $exception->errorInfo = ['42S22', 1054];
+                throw $exception;
+            }
+            return $fixture->query($sql);
+        });
+
+        $rows = collect($this->radiusReader($pdo)->read($this->backend('freeradius')));
+        $row = $rows->sole('category', AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN);
+        $this->assertSame('alice', $row['name']);
+        $this->assertNull($row['profile']);
+    }
+
+    public function test_radius_accounting_rejects_a_fetch_error_after_valid_rows(): void
+    {
+        config(['aaa.endpoints.radius.accounting' => true]);
+        $fixture = $this->radiusFixture();
+        $statement = $this->createMock(PDOStatement::class);
+        $statement->expects($this->exactly(2))->method('fetch')->with(PDO::FETCH_ASSOC)->willReturnOnConsecutiveCalls(
+            ['radacctid' => 10, 'username' => 'alice', 'groupname' => null, 'acctupdatetime' => null], false,
+        );
+        $statement->method('errorCode')->willReturn('08S01');
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('query')->willReturnCallback(fn (string $sql) => str_contains($sql, 'FROM radacct') ? $statement : $fixture->query($sql));
+
+        $this->expectException(AaaInventoryException::class);
+        $this->expectExceptionMessage('Pembacaan accounting FreeRADIUS tidak lengkap.');
+        $this->radiusReader($pdo)->read($this->backend('freeradius'));
+    }
+
+    private function radiusFixture(): PDO
+    {
         $pdo = new PDO('sqlite::memory:');
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         // Deliberately omit all credential/value columns. Queries must still pass.
@@ -115,14 +199,14 @@ class AaaInventoryReaderTest extends TestCase
         $pdo->exec("INSERT INTO radusergroup VALUES ('alice','staff'),('carol','guest')");
         $pdo->exec("INSERT INTO radgroupcheck VALUES ('staff')");
         $pdo->exec("INSERT INTO radgroupreply VALUES ('lab')");
-        $reader = new class($pdo) extends AaaInventoryReader {
+        return $pdo;
+    }
+
+    private function radiusReader(PDO $pdo): AaaInventoryReader
+    {
+        return new class($pdo) extends AaaInventoryReader {
             public function __construct(private PDO $fixture) {}
             protected function openSql(array $endpoint,string $username,string $password): PDO {return $this->fixture;}
         };
-        $rows = collect($reader->read($this->backend('freeradius')));
-        $this->assertCount(3, $rows->where('category','radius_user'));
-        $this->assertCount(3, $rows->where('category','radius_group'));
-        $this->assertCount(2, $rows->where('category','radius_membership'));
-        $this->assertTrue($rows->every(fn ($row)=>$row['disabled']===null));
     }
 }

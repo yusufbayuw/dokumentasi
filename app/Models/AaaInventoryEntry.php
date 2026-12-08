@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class AaaInventoryEntry extends Model
 {
+    public const RADIUS_ACCOUNTING_OPEN = 'radius_accounting_open';
+
     public const CATEGORIES = [
         'hotspot_user' => 'Hotspot Users',
         'hotspot_profile' => 'Hotspot Profiles',
@@ -23,6 +25,7 @@ class AaaInventoryEntry extends Model
         'radius_user' => 'RADIUS SQL Users',
         'radius_group' => 'RADIUS SQL Groups',
         'radius_membership' => 'RADIUS Group Memberships',
+        self::RADIUS_ACCOUNTING_OPEN => 'Terbuka menurut accounting',
     ];
 
     protected $casts = ['disabled' => 'boolean', 'um_details' => 'array'];

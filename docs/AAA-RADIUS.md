@@ -1,6 +1,6 @@
 # AAA & RADIUS Management — Phase 1
 
-This feature adds three separate inventory modes in one Filament menu: MikroTik Local, MikroTik User Manager and FreeRADIUS. For separately enabled provisioning see [AAA-MIKROTIK-LOCAL.md](AAA-MIKROTIK-LOCAL.md) and [AAA-USER-MANAGER.md](AAA-USER-MANAGER.md). It is disabled by default, and does not modify existing Hotspot or NAC EAP-TLS code, RouterOS configurations, RADIUS authentication, or network users. It is a control-plane inventory, NOT a RADIUS server or authentication test. Provisioning, user password changes, unified user assignments, profiles/policy editing, accounting, sessions, migration/cutover and automated refresh remain future phases.
+This feature adds three separate inventory modes in one Filament menu: MikroTik Local, MikroTik User Manager and FreeRADIUS. For separately enabled provisioning see [AAA-MIKROTIK-LOCAL.md](AAA-MIKROTIK-LOCAL.md) and [AAA-USER-MANAGER.md](AAA-USER-MANAGER.md). It is disabled by default, and does not modify existing Hotspot or NAC EAP-TLS code, RouterOS configurations, RADIUS authentication, or network users. It is a control-plane inventory, NOT a RADIUS server or authentication test.
 
 ## Prepare
 
@@ -15,6 +15,12 @@ This feature adds three separate inventory modes in one Filament menu: MikroTik 
     AAA_ENDPOINTS_JSON='{"router-main":{"type":"routeros","url":"https://router.example.internal","ca":"/etc/ssl/certs/network-ca.pem"},"radius-local":{"type":"freeradius","database":"radius","socket":"/run/mysqld/mysqld.sock"},"radius-remote":{"type":"freeradius","host":"radius-db.example.internal","port":3306,"database":"radius","ca":"/etc/ssl/certs/radius-ca.pem"}}'
 
 If using system trust for RouterOS, omit ca. Use exact certificate hostnames; no insecure verification fallback. For SQL remote, CA is mandatory and TLS cipher is checked. The service account password is encrypted with APP_KEY in aaa_backends and not returned to forms or stored in job payload/history. Use APP_DEBUG=false and zend.exception_ignore_args=On; do not log raw request/response bodies.
+
+## FreeRADIUS accounting (Phase 5)
+
+Add `"accounting": true` to a FreeRADIUS endpoint in `AAA_ENDPOINTS_JSON` to include accounting in the same Test & Refresh run. The option defaults to off. It uses the existing SELECT-only connection and requires column access on the standard FreeRADIUS 3.x MySQL/MariaDB `radacct` table for `radacctid`, `username`, `acctstoptime`, `acctupdatetime`, and `groupname` when present.
+
+Use the **Terbuka menurut accounting** category on the FreeRADIUS page. A row is open when `acctstoptime` is NULL. A missing Stop record can leave a stale entry, so the snapshot does not establish current online status. The last accounting update uses the source database's time and may be blank. Only the username, optional group, last update, and a hash of the database row ID are stored. Over 5,000 open rows, unsupported required columns, or an incomplete read fail the entire refresh and retain the previous snapshot. Removing the opt-in hides its accounting rows. The next successful refresh replaces them with the ordinary inventory.
 
 ## Operate
 
@@ -39,4 +45,4 @@ If using system trust for RouterOS, omit ca. Use exact certificate hostnames; no
 
 ## Roadmap / acceptance
 
-Phase 1: endpoint registry, encrypted connection profiles, manual queued read-only inventory, history. Verify UI, access controls, RouterOS v7 REST and real SQL TLS/socket. Phase 2: controlled provisioning per backend, password reset, capability mapping and safe System User isolation. Phase 3: unified identities/assignments, sessions/accounting, migration preview, reconciliation and rollback. Never automatically switch a router to RADIUS or remove its local emergency account.
+Phase 1: endpoint registry, encrypted connection profiles, manual queued read-only inventory, history. Verify UI, access controls, RouterOS v7 REST and real SQL TLS/socket. Phase 2: controlled provisioning per backend, password reset, capability mapping and safe System User isolation. Phase 3: unified identities/assignments, migration preview, reconciliation and rollback. Never automatically switch a router to RADIUS or remove its local emergency account.

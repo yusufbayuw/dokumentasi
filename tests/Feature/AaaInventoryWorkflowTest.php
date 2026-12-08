@@ -8,6 +8,7 @@ use App\Filament\Pages\AaaMikrotikLocal;
 use App\Filament\Pages\AaaUserManager;
 use App\Jobs\RefreshAaaInventory;
 use App\Models\AaaBackend;
+use App\Models\AaaInventoryEntry;
 use App\Models\User;
 use App\Services\AaaInventoryReader;
 use App\Services\AaaInventoryService;
@@ -27,6 +28,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
 use Mockery;
+use PDO;
 use Tests\TestCase;
 
 class AaaInventoryWorkflowTest extends TestCase
@@ -51,6 +53,7 @@ class AaaInventoryWorkflowTest extends TestCase
         (require database_path('migrations/2026_12_04_000005_create_aaa_inventory_tables.php'))->up();
         (require database_path('migrations/2026_12_04_000006_create_aaa_local_change_tables.php'))->up();
         (require database_path('migrations/2026_12_05_000007_add_aaa_user_manager_details.php'))->up();
+        (require database_path('migrations/2026_12_08_000001_add_accounting_updated_at_to_aaa_inventory_entries.php'))->up();
         DB::table('users')->insert([['id'=>1,'name'=>'Admin','is_active'=>true],['id'=>2,'name'=>'Operator','is_active'=>true]]);
         DB::table('roles')->insert(['id'=>1,'name'=>'super_admin','guard_name'=>'web']);
         DB::table('model_has_roles')->insert(['role_id'=>1,'model_type'=>User::class,'model_id'=>1]);
@@ -125,6 +128,69 @@ class AaaInventoryWorkflowTest extends TestCase
         (new RefreshAaaInventory($next))->handle($service,$reader);
         $this->assertSame('cancelled',DB::table('aaa_inventory_runs')->where('id',$next)->value('status'));
         $this->assertSame('synthetic-only-password',$backend->fresh()->password);
+    }
+
+    public function test_radius_accounting_refresh_keeps_previous_snapshot_on_limit_or_schema_failure(): void
+    {
+        config(['aaa.endpoints.radius' => [
+            'type' => 'freeradius', 'database' => 'radius', 'socket' => '/run/mysqld/mysqld.sock', 'accounting' => true,
+        ]]);
+        $service = app(AaaInventoryService::class);
+        $backend = $service->save($this->admin, [
+            'name' => 'Radius test', 'mode' => 'freeradius', 'endpoint_key' => 'radius', 'username' => 'read-user',
+            'new_password' => 'synthetic-only-password', 'enabled' => true,
+        ]);
+        $pdo = new PDO('sqlite::memory:');
+        foreach (['radcheck'=>'username', 'radreply'=>'username', 'radusergroup'=>'username, groupname',
+            'radgroupcheck'=>'groupname', 'radgroupreply'=>'groupname'] as $table => $columns) {
+            $pdo->exec("CREATE TABLE $table ($columns)");
+        }
+        $pdo->exec("INSERT INTO radcheck VALUES ('user-inventory')");
+        $pdo->exec('CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, acctupdatetime TEXT, groupname TEXT, acctstoptime TEXT)');
+        $pdo->exec("INSERT INTO radacct VALUES (1, 'user-accounting', '2026-12-08 01:02:03', 'staff', NULL)");
+        $reader = new class($pdo) extends AaaInventoryReader {
+            public function __construct(private PDO $fixture) {}
+
+            protected function openSql(array $endpoint, string $username, string $password): PDO
+            {
+                return $this->fixture;
+            }
+        };
+        $refresh = function (string $status) use ($service, $backend, $reader): void {
+            $id = $service->request($this->admin, $backend->id);
+            (new RefreshAaaInventory($id))->handle($service, $reader);
+            $this->assertSame($status, DB::table('aaa_inventory_runs')->where('id', $id)->value('status'));
+        };
+
+        $refresh('success');
+        $entries = AaaInventoryEntry::query()->where('aaa_backend_id', $backend->id);
+        $previous = $entries->orderBy('id')->get()->toArray();
+        $open = $entries->get()->sole('category', AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN);
+        $this->assertSame('2026-12-08 01:02:03', $open->accounting_updated_at);
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        Livewire::test(AaaFreeRadius::class)
+            ->filterTable('category', AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN)
+            ->assertSee('Terbuka menurut accounting')
+            ->assertCanSeeTableRecords([$open])
+            ->assertDontSee('user-inventory');
+
+        $pdo->exec("WITH RECURSIVE ids(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM ids WHERE n<=5000)
+            INSERT INTO radacct (radacctid, username) SELECT n, 'extra' FROM ids");
+        $refresh('failed');
+        $this->assertSame($previous, $entries->get()->toArray());
+
+        $pdo->exec('DROP TABLE radacct');
+        $refresh('failed');
+        $this->assertSame($previous, $entries->get()->toArray());
+
+        config(['aaa.endpoints.radius.accounting' => false]);
+        Livewire::test(AaaFreeRadius::class)
+            ->assertCanNotSeeTableRecords([$open])
+            ->assertTableColumnHidden('accounting_updated_at')
+            ->assertSee('user-inventory');
+        $refresh('success');
+        $this->assertSame(['user-inventory'], $entries->pluck('name')->all());
     }
 
     public function test_non_admin_cannot_create_backend_or_request_refresh(): void

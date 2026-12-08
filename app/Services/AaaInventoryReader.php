@@ -3,11 +3,15 @@
 namespace App\Services;
 
 use App\Models\AaaBackend;
+use App\Models\AaaInventoryEntry;
 use App\Support\AaaEndpoint;
 use App\Support\AaaInventoryException;
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use PDO;
+use PDOException;
 use Throwable;
 
 /**
@@ -49,9 +53,15 @@ class AaaInventoryReader
     {
         $endpoint = AaaEndpoint::resolve($backend->mode, $backend->endpoint_key);
         try {
-            $rows = $backend->mode === 'freeradius'
-                ? $this->readSql($this->openSql($endpoint, $backend->username, $backend->password))
-                : $this->readRouter($this->routerClient($endpoint, $backend->username, $backend->password), $backend->mode);
+            if ($backend->mode === 'freeradius') {
+                $pdo = $this->openSql($endpoint, $backend->username, $backend->password);
+                $rows = $this->readSql($pdo);
+                if (isset($endpoint['accounting'])) {
+                    $rows = array_merge($rows, $this->readAccounting($pdo));
+                }
+            } else {
+                $rows = $this->readRouter($this->routerClient($endpoint, $backend->username, $backend->password), $backend->mode);
+            }
             $seen = [];
             foreach ($rows as $row) {
                 $identity = $row['category'].':'.$row['external_key'];
@@ -172,8 +182,7 @@ class AaaInventoryReader
 
     protected function readSql(PDO $pdo): array
     {
-        // Standard FreeRADIUS 3.x MySQL schema. Never SELECT value, secret,
-        // attribute values, passwords or accounting data; no write statements.
+        // Standard FreeRADIUS 3.x MySQL schema. Only identity fields are needed here.
         $queries = [
             'radius_user' => 'SELECT username AS name FROM radcheck UNION SELECT username FROM radreply UNION SELECT username FROM radusergroup',
             'radius_group' => 'SELECT groupname AS name FROM radgroupcheck UNION SELECT groupname FROM radgroupreply UNION SELECT groupname FROM radusergroup',
@@ -191,6 +200,50 @@ class AaaInventoryReader
                 $result[] = $this->entry($category, json_encode([$row['name'], $profile], JSON_THROW_ON_ERROR), $row['name'], $profile, null);
             }
             $statement->closeCursor();
+        }
+        return $result;
+    }
+
+    private function readAccounting(PDO $pdo): array
+    {
+        $from = ' FROM radacct WHERE acctstoptime IS NULL LIMIT '.(self::MAX_ROWS + 1);
+        try {
+            $statement = $pdo->query('SELECT radacctid, username, acctupdatetime, groupname'.$from);
+        } catch (PDOException $e) {
+            // Some standard schemas omit groupname. Retry only on MySQL's unknown-column error.
+            if (($e->errorInfo[0] ?? null) !== '42S22' || ($e->errorInfo[1] ?? null) !== 1054) {
+                throw $e;
+            }
+            $statement = $pdo->query('SELECT radacctid, username, acctupdatetime, NULL AS groupname'.$from);
+        }
+
+        $result = [];
+        // Validate the wall-clock value without converting the source time.
+        $timezone = new DateTimeZone('UTC');
+        while (($row = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
+            if (count($result) >= self::MAX_ROWS) {
+                throw new AaaInventoryException('Accounting FreeRADIUS melebihi batas; snapshot lama dipertahankan.');
+            }
+            $id = $row['radacctid'] ?? null;
+            if ((! is_int($id) && ! is_string($id)) || ! preg_match('/\A[1-9][0-9]{0,19}\z/', (string) $id)
+                || ! array_key_exists('groupname', $row) || ! array_key_exists('acctupdatetime', $row)) {
+                throw new AaaInventoryException('Record accounting FreeRADIUS tidak lengkap atau tidak valid.');
+            }
+            $updated = $row['acctupdatetime'];
+            if ($updated !== null) {
+                $format = 'Y-m-d H:i:s';
+                $date = is_string($updated) ? DateTimeImmutable::createFromFormat('!'.$format, $updated, $timezone) : false;
+                if ($date === false || $date->format($format) !== $updated || str_starts_with($updated, '0000-')) {
+                    throw new AaaInventoryException('Waktu pembaruan accounting FreeRADIUS tidak valid.');
+                }
+            }
+            $entry = $this->entry(AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN, (string) $id, $row['username'] ?? null,
+                $row['groupname'] === '' ? null : $row['groupname'], null);
+            $entry['accounting_updated_at'] = $updated;
+            $result[] = $entry;
+        }
+        if ($statement->errorCode() !== '00000' || ! $statement->closeCursor()) {
+            throw new AaaInventoryException('Pembacaan accounting FreeRADIUS tidak lengkap.');
         }
         return $result;
     }
