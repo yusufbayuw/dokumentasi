@@ -187,6 +187,7 @@ final class AaaInventoryService
                         'category'=>$row['category'],'external_key'=>$row['external_key'],'name'=>$row['name'],
                         'profile'=>$row['profile'],'disabled'=>$row['disabled'],'rate_limit'=>$row['rate_limit'] ?? null,
                         'um_details'=>isset($row['um_details']) ? json_encode($row['um_details'], JSON_THROW_ON_ERROR) : null,
+                        'accounting_updated_at'=>$row['accounting_updated_at'] ?? null,
                         'aaa_backend_id'=>$backend->id,'created_at'=>now(),'updated_at'=>now(),
                     ], $chunk));
                 }

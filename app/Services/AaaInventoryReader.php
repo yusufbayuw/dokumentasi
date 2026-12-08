@@ -3,11 +3,15 @@
 namespace App\Services;
 
 use App\Models\AaaBackend;
+use App\Models\AaaInventoryEntry;
 use App\Support\AaaEndpoint;
 use App\Support\AaaInventoryException;
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use PDO;
+use PDOException;
 use Throwable;
 
 /**
@@ -44,14 +48,30 @@ class AaaInventoryReader
             'um_profile_limitation' => ['/rest/user-manager/profile-limitation', 'profile', 'limitation', null],
         ],
     ];
+    private const ROUTER_SESSION_DATASETS = [
+        'mikrotik_local' => [
+            AaaInventoryEntry::HOTSPOT_SESSION => ['/rest/ip/hotspot/active', 'user', null, null],
+            AaaInventoryEntry::PPP_SESSION => ['/rest/ppp/active', 'name', null, null],
+        ],
+        'user_manager' => [
+            AaaInventoryEntry::UM_SESSION => ['/rest/user-manager/session', 'user', null, null],
+        ],
+    ];
 
     public function read(AaaBackend $backend): array
     {
         $endpoint = AaaEndpoint::resolve($backend->mode, $backend->endpoint_key);
         try {
-            $rows = $backend->mode === 'freeradius'
-                ? $this->readSql($this->openSql($endpoint, $backend->username, $backend->password))
-                : $this->readRouter($this->routerClient($endpoint, $backend->username, $backend->password), $backend->mode);
+            if ($backend->mode === 'freeradius') {
+                $pdo = $this->openSql($endpoint, $backend->username, $backend->password);
+                $rows = $this->readSql($pdo);
+                if (isset($endpoint['accounting'])) {
+                    $rows = array_merge($rows, $this->readAccounting($pdo));
+                }
+            } else {
+                $rows = $this->readRouter($this->routerClient($endpoint, $backend->username, $backend->password),
+                    $backend->mode, isset($endpoint['sessions']));
+            }
             $seen = [];
             foreach ($rows as $row) {
                 $identity = $row['category'].':'.$row['external_key'];
@@ -76,16 +96,26 @@ class AaaInventoryReader
             ->withOptions(['verify' => $endpoint['ca'] ?? true, 'allow_redirects' => false, 'stream'=>true, 'read_timeout'=>3]);
     }
 
-    private function readRouter(PendingRequest $client, string $mode): array
+    private function readRouter(PendingRequest $client, string $mode, bool $sessions): array
     {
         $result = [];
-        foreach (self::ROUTER_DATASETS[$mode] as $category => [$path, $nameField, $profileField, $disabledField]) {
+        $sessionDatasets = $sessions ? self::ROUTER_SESSION_DATASETS[$mode] : [];
+        $datasets = self::ROUTER_DATASETS[$mode] + $sessionDatasets;
+        foreach ($datasets as $category => [$path, $nameField, $profileField, $disabledField]) {
+            $isSession = isset($sessionDatasets[$category]);
+            $isUserManagerSession = $category === AaaInventoryEntry::UM_SESSION;
             $rate = in_array($category, ['hotspot_profile','ppp_profile'], true);
             $details = self::UM_DETAILS[$category] ?? [];
             $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField, $rate ? 'rate-limit' : null, ...$details])));
-            $response = $client->get($path, ['.proplist' => implode(',', $projection)]);
+            $query = [];
+            if ($isUserManagerSession) {
+                $query['active'] = 'true';
+                $projection[] = 'active';
+            }
+            $query['.proplist'] = implode(',', $projection);
+            $response = $client->get($path, $query);
             $stream = $response->toPsrResponse()->getBody();
-            if (! $response->successful()) {
+            if (! $response->successful() || ($isSession && $response->status() !== 200)) {
                 $stream->close();
                 throw new AaaInventoryException('RouterOS menolak pembacaan '.$category.' (HTTP '.$response->status().').');
             }
@@ -103,12 +133,16 @@ class AaaInventoryReader
                 $stream->close();
             }
             $records = json_decode($body, true, 32, JSON_THROW_ON_ERROR);
-            if (! is_array($records) || ! array_is_list($records) || count($records) > self::MAX_ROWS) {
+            if (! is_array($records) || ! array_is_list($records) || count($records) > self::MAX_ROWS
+                || ($isSession && ! str_starts_with(ltrim($body), '['))) {
                 throw new AaaInventoryException('Daftar RouterOS tidak valid atau melampaui batas inventaris.');
             }
             foreach ($records as $row) {
                 if (! is_array($row) || ! is_string($row['.id'] ?? null) || ! preg_match('/\A\*[a-zA-Z0-9]+\z/', $row['.id'])) {
                     throw new AaaInventoryException('Identitas record RouterOS tidak valid.');
+                }
+                if ($isUserManagerSession && ! in_array($row['active'] ?? null, [true, 'true', 'yes'], true)) {
+                    throw new AaaInventoryException('Status active sesi User Manager tidak valid; snapshot lama dipertahankan.');
                 }
                 $disabled = null;
                 if ($disabledField !== null && array_key_exists($disabledField, $row)) {
@@ -172,8 +206,7 @@ class AaaInventoryReader
 
     protected function readSql(PDO $pdo): array
     {
-        // Standard FreeRADIUS 3.x MySQL schema. Never SELECT value, secret,
-        // attribute values, passwords or accounting data; no write statements.
+        // Standard FreeRADIUS 3.x MySQL schema. Only identity fields are needed here.
         $queries = [
             'radius_user' => 'SELECT username AS name FROM radcheck UNION SELECT username FROM radreply UNION SELECT username FROM radusergroup',
             'radius_group' => 'SELECT groupname AS name FROM radgroupcheck UNION SELECT groupname FROM radgroupreply UNION SELECT groupname FROM radusergroup',
@@ -191,6 +224,50 @@ class AaaInventoryReader
                 $result[] = $this->entry($category, json_encode([$row['name'], $profile], JSON_THROW_ON_ERROR), $row['name'], $profile, null);
             }
             $statement->closeCursor();
+        }
+        return $result;
+    }
+
+    private function readAccounting(PDO $pdo): array
+    {
+        $from = ' FROM radacct WHERE acctstoptime IS NULL LIMIT '.(self::MAX_ROWS + 1);
+        try {
+            $statement = $pdo->query('SELECT radacctid, username, acctupdatetime, groupname'.$from);
+        } catch (PDOException $e) {
+            // Some standard schemas omit groupname. Retry only on MySQL's unknown-column error.
+            if (($e->errorInfo[0] ?? null) !== '42S22' || ($e->errorInfo[1] ?? null) !== 1054) {
+                throw $e;
+            }
+            $statement = $pdo->query('SELECT radacctid, username, acctupdatetime, NULL AS groupname'.$from);
+        }
+
+        $result = [];
+        // Validate the wall-clock value without converting the source time.
+        $timezone = new DateTimeZone('UTC');
+        while (($row = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
+            if (count($result) >= self::MAX_ROWS) {
+                throw new AaaInventoryException('Accounting FreeRADIUS melebihi batas; snapshot lama dipertahankan.');
+            }
+            $id = $row['radacctid'] ?? null;
+            if ((! is_int($id) && ! is_string($id)) || ! preg_match('/\A[1-9][0-9]{0,19}\z/', (string) $id)
+                || ! array_key_exists('groupname', $row) || ! array_key_exists('acctupdatetime', $row)) {
+                throw new AaaInventoryException('Record accounting FreeRADIUS tidak lengkap atau tidak valid.');
+            }
+            $updated = $row['acctupdatetime'];
+            if ($updated !== null) {
+                $format = 'Y-m-d H:i:s';
+                $date = is_string($updated) ? DateTimeImmutable::createFromFormat('!'.$format, $updated, $timezone) : false;
+                if ($date === false || $date->format($format) !== $updated || str_starts_with($updated, '0000-')) {
+                    throw new AaaInventoryException('Waktu pembaruan accounting FreeRADIUS tidak valid.');
+                }
+            }
+            $entry = $this->entry(AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN, (string) $id, $row['username'] ?? null,
+                $row['groupname'] === '' ? null : $row['groupname'], null);
+            $entry['accounting_updated_at'] = $updated;
+            $result[] = $entry;
+        }
+        if ($statement->errorCode() !== '00000' || ! $statement->closeCursor()) {
+            throw new AaaInventoryException('Pembacaan accounting FreeRADIUS tidak lengkap.');
         }
         return $result;
     }

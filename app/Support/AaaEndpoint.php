@@ -6,7 +6,7 @@ use App\Models\AaaBackend;
 
 final class AaaEndpoint
 {
-    public static function options(string $mode): array
+    public static function options(string $mode, bool $accounting = false, bool $sessions = false): array
     {
         $options = [];
         foreach ((array) config('aaa.endpoints', []) as $key => $value) {
@@ -14,8 +14,10 @@ final class AaaEndpoint
                 continue;
             }
             try {
-                self::resolve($mode, $key);
-                $options[$key] = $key;
+                $endpoint = self::resolve($mode, $key);
+                if ((! $accounting || isset($endpoint['accounting'])) && (! $sessions || isset($endpoint['sessions']))) {
+                    $options[$key] = $key;
+                }
             } catch (AaaInventoryException $e) {
                 // Invalid or incompatible server-owned endpoints are unavailable.
             }
@@ -39,17 +41,20 @@ final class AaaEndpoint
                 || ! in_array($p['path'] ?? '', ['', '/'], true)) {
                 throw new AaaInventoryException('Endpoint RouterOS harus HTTPS dengan alamat dasar yang valid.');
             }
-            return ['type' => 'routeros', 'url' => rtrim($url, '/'), 'ca' => self::ca($entry['ca'] ?? null)];
+            $sessionOption = $mode === 'user_manager' ? 'user_manager_sessions' : 'sessions';
+            $capability = ($entry[$sessionOption] ?? false) === true ? ['sessions' => true] : [];
+            return ['type' => 'routeros', 'url' => rtrim($url, '/'), 'ca' => self::ca($entry['ca'] ?? null)] + $capability;
         }
         $database = $entry['database'] ?? '';
         if (($entry['type'] ?? null) !== 'freeradius' || ! is_string($database)
             || ! preg_match('/\A[a-zA-Z0-9_]{1,64}\z/', $database)) {
             throw new AaaInventoryException('Endpoint SQL FreeRADIUS tidak valid.');
         }
+        $capability = ($entry['accounting'] ?? false) === true ? ['accounting' => true] : [];
         // Local Unix socket is supported without TLS. TCP is always verified TLS.
         $socket = $entry['socket'] ?? null;
         if (is_string($socket) && preg_match('~\A/[a-zA-Z0-9_./-]+\.sock\z~', $socket)) {
-            return ['type' => 'freeradius', 'database' => $database, 'socket' => $socket];
+            return ['type' => 'freeradius', 'database' => $database, 'socket' => $socket] + $capability;
         }
         $host = $entry['host'] ?? '';
         $port = filter_var($entry['port'] ?? 3306, FILTER_VALIDATE_INT, ['options' => ['min_range'=>1,'max_range'=>65535]]);
@@ -58,7 +63,7 @@ final class AaaEndpoint
             || $host === 'localhost' || $port === false || $ca === null) {
             throw new AaaInventoryException('SQL TCP memerlukan host, port, dan CA TLS yang valid; gunakan socket untuk lokal.');
         }
-        return ['type'=>'freeradius','database'=>$database,'host'=>$host,'port'=>$port,'ca'=>$ca];
+        return ['type'=>'freeradius','database'=>$database,'host'=>$host,'port'=>$port,'ca'=>$ca] + $capability;
     }
 
     private static function ca(mixed $path): ?string
