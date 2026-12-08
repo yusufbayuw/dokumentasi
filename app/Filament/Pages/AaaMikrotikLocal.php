@@ -168,7 +168,7 @@ class AaaMikrotikLocal extends AaaInventoryPage
             'delete'=>['Hapus Akun','heroicon-o-trash','danger'],
         ] as $operation=>[$label,$icon,$color]) {
             $action = Tables\Actions\Action::make($operation)->label($label)->icon($icon)->color($color)
-                ->visible(fn(AaaInventoryEntry $record)=>self::rowAllowed($record,$operation))
+                ->visible(fn(?AaaInventoryEntry $record)=>$record!==null && self::rowAllowed($record,$operation))
                 ->modalHeading(fn(AaaInventoryEntry $record)=>$label.': '.$record->name)
                 ->modalDescription(match($operation){
                     'edit'=>'Perubahan profile dapat memengaruhi akses jaringan; rate limit profile berlaku untuk semua penggunanya.',

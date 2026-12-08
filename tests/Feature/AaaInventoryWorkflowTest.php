@@ -263,6 +263,22 @@ class AaaInventoryWorkflowTest extends TestCase
         ]);
     }
 
+    public function test_local_row_action_requires_a_record(): void
+    {
+        $backend = $this->localBackend();
+        $entryId = $this->localEntry($backend);
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+
+        Livewire::test(AaaMikrotikLocal::class)
+            ->call('mountTableAction', 'reset_password')
+            ->assertOk()
+            ->assertSet('mountedTableActions', [])
+            ->assertNotDispatched('open-modal')
+            ->call('mountTableAction', 'reset_password', (string) $entryId)
+            ->assertSet('mountedTableActions', ['reset_password']);
+    }
+
     public function test_local_create_uses_separate_writer_and_clears_pending_secret_before_send(): void
     {
         $backend = $this->localBackend();
