@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.1', '8.2']
+        php: ['8.2', '8.4']
 
     steps:
       - name: Checkout repository
@@ -60,10 +60,11 @@ jobs:
           CACHE_DRIVER: array
           QUEUE_CONNECTION: sync
           SESSION_DRIVER: array
-        run: php artisan test
+        run: |
+          touch .env.testing
+          php artisan test
 
       - name: Dependency security audit
-        continue-on-error: true
         run: composer audit --locked
 
       - name: Setup Node.js
@@ -72,7 +73,10 @@ jobs:
           node-version: '22'
 
       - name: Install frontend dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
+
+      - name: Frontend dependency security audit
+        run: npm audit --audit-level=low
 
       - name: Build Vite assets
         run: npm run build
