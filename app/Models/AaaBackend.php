@@ -21,6 +21,11 @@ class AaaBackend extends Model
         return $this->hasOne(AaaLocalWriter::class);
     }
 
+    public function autoRefreshActor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'auto_refresh_by');
+    }
+
     public function device(): BelongsTo
     {
         return $this->belongsTo(Device::class);

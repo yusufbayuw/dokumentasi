@@ -54,6 +54,7 @@ class AaaInventoryWorkflowTest extends TestCase
         (require database_path('migrations/2026_12_04_000006_create_aaa_local_change_tables.php'))->up();
         (require database_path('migrations/2026_12_05_000007_add_aaa_user_manager_details.php'))->up();
         (require database_path('migrations/2026_12_08_000001_add_accounting_updated_at_to_aaa_inventory_entries.php'))->up();
+        (require database_path('migrations/2026_12_08_000002_add_scheduled_aaa_refresh.php'))->up();
         DB::table('users')->insert([['id'=>1,'name'=>'Admin','is_active'=>true],['id'=>2,'name'=>'Operator','is_active'=>true]]);
         DB::table('roles')->insert(['id'=>1,'name'=>'super_admin','guard_name'=>'web']);
         DB::table('model_has_roles')->insert(['role_id'=>1,'model_type'=>User::class,'model_id'=>1]);
@@ -236,6 +237,119 @@ class AaaInventoryWorkflowTest extends TestCase
         }
         $this->assertTrue($service->execute($id,$this->reader([])));
         $this->assertSame('success',DB::table('aaa_inventory_runs')->where('id',$id)->value('status'));
+    }
+
+    private function setAutoRefresh(AaaBackend $backend, bool $enabled, bool $autoRefresh): AaaBackend
+    {
+        return app(AaaInventoryService::class)->save($this->admin, [
+            'name' => $backend->name, 'mode' => $backend->mode, 'endpoint_key' => $backend->endpoint_key,
+            'username' => $backend->username, 'new_password' => null,
+            'enabled' => $enabled, 'auto_refresh' => $autoRefresh,
+        ], $backend->id);
+    }
+
+    public function test_scheduled_read_only_refresh_is_opt_in_and_reuses_manual_queue(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 8)->setTime(12, 0));
+        $backend = $this->createBackend();
+        $service = app(AaaInventoryService::class);
+        $this->assertNull($backend->auto_refresh_by);
+        $this->assertSame(0, $service->schedule());
+        $backend = $this->setAutoRefresh($backend, true, true);
+        $this->assertEquals($this->admin->id, $backend->auto_refresh_by);
+        config(['aaa.enabled' => false]);
+        $this->assertSame(0, $service->schedule());
+        config(['aaa.enabled' => true]);
+
+        $this->assertSame(1, $service->schedule());
+        $run = DB::table('aaa_inventory_runs')->first();
+        $this->assertSame('scheduled', $run->source);
+        $this->assertEquals($this->admin->id, $run->requested_by);
+        $this->assertSame('aaa', DB::table('jobs')->value('queue'));
+        $this->assertSame(0, $service->schedule());
+        $this->assertTrue($service->execute($run->id, $this->reader([
+            ['category' => 'hotspot_user', 'external_key' => hash('sha256', 'fixture'),
+                'name' => 'fixture', 'profile' => 'staff', 'disabled' => false],
+        ])));
+        $this->travel(29)->minutes();
+        $this->assertSame(0, $service->schedule());
+
+        $this->travel(1)->minutes();
+        $this->assertSame(1, $service->schedule());
+        $second = DB::table('aaa_inventory_runs')->orderByDesc('id')->first();
+        $reader = Mockery::mock(AaaInventoryReader::class);
+        $reader->shouldReceive('read')->once()->andThrow(new AaaInventoryException('Synthetic failure.'));
+        $this->assertTrue($service->execute($second->id, $reader));
+        $this->assertSame('failed', DB::table('aaa_inventory_runs')->where('id', $second->id)->value('status'));
+        $this->assertSame('fixture', DB::table('aaa_inventory_entries')->value('name'));
+        $this->assertSame(0, $service->schedule());
+    }
+
+    public function test_recent_manual_refresh_delays_automation_and_busy_backend_is_skipped(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 8)->setTime(12, 0));
+        $backend = $this->setAutoRefresh($this->createBackend(), true, true);
+        $service = app(AaaInventoryService::class);
+        $lock = Cache::lock(AaaInventoryService::lockKey($backend->id), 220);
+        $this->assertTrue($lock->get());
+        try {
+            $this->assertSame(0, $service->schedule());
+        } finally {
+            $lock->release();
+        }
+        $run = $service->request($this->admin, $backend->id);
+        $this->assertSame('manual', DB::table('aaa_inventory_runs')->where('id', $run)->value('source'));
+        $this->travel(30)->minutes();
+        $this->assertSame(0, $service->schedule()); // Existing manual job is still active.
+        $this->assertSame(1, DB::table('aaa_inventory_runs')->count());
+        $this->assertTrue($service->execute($run, $this->reader([])));
+        $manual = $service->request($this->admin, $backend->id);
+        $this->assertTrue($service->execute($manual, $this->reader([])));
+        $this->assertSame(0, $service->schedule());
+    }
+
+    public function test_scheduled_refresh_requires_current_approval_and_stops_after_opt_out(): void
+    {
+        $backend = $this->setAutoRefresh($this->createBackend(), true, true);
+        $service = app(AaaInventoryService::class);
+        $this->assertSame(1, $service->schedule());
+        $run = DB::table('aaa_inventory_runs')->first();
+        DB::table('users')->where('id', $this->admin->id)->update(['is_active' => false]);
+        $reader = Mockery::mock(AaaInventoryReader::class);
+        $reader->shouldNotReceive('read');
+        $this->assertTrue($service->execute($run->id, $reader));
+        $this->assertSame('cancelled', DB::table('aaa_inventory_runs')->where('id', $run->id)->value('status'));
+        $this->travel(31)->minutes();
+        $this->assertSame(0, $service->schedule());
+        DB::table('users')->where('id', $this->admin->id)->update(['is_active' => true]);
+        $this->admin->refresh();
+        $backend = $this->setAutoRefresh($backend, true, true);
+        $this->assertSame(1, $service->schedule());
+        $pending = DB::table('aaa_inventory_runs')->orderByDesc('id')->first();
+        $backend = $this->setAutoRefresh($backend, true, false);
+        $this->assertNull($backend->auto_refresh_by);
+        $this->assertTrue($service->execute($pending->id, $reader));
+        $this->assertSame('cancelled', DB::table('aaa_inventory_runs')->where('id', $pending->id)->value('status'));
+        $this->assertSame(0, $service->schedule());
+        $backend = $this->setAutoRefresh($backend, false, true);
+        $this->assertNull($backend->auto_refresh_by);
+        $this->assertSame(0, $service->schedule());
+    }
+
+    public function test_scheduled_refresh_supports_all_three_modes_without_new_worker(): void
+    {
+        config(['aaa.endpoints.radius' => ['type' => 'freeradius', 'database' => 'radius_fixture', 'socket' => '/tmp/fixture.sock']]);
+        $service = app(AaaInventoryService::class);
+        foreach (['mikrotik_local' => 'router', 'user_manager' => 'router', 'freeradius' => 'radius'] as $mode => $endpoint) {
+            $service->save($this->admin, [
+                'name' => $mode, 'mode' => $mode, 'endpoint_key' => $endpoint, 'username' => 'fixture-reader',
+                'new_password' => 'synthetic-only', 'enabled' => true, 'auto_refresh' => true,
+            ]);
+        }
+        $this->assertSame(3, $service->schedule());
+        $this->assertSame(3, DB::table('jobs')->where('queue', 'aaa')->count());
+        $this->assertSame(3, DB::table('aaa_inventory_runs')->where('source', 'scheduled')->count());
+        $this->assertSame(0, $service->schedule());
     }
 
     private function localBackend(): AaaBackend
