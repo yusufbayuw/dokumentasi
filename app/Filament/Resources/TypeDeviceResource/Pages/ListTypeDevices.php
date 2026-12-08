@@ -15,6 +15,7 @@ class ListTypeDevices extends ListRecords
     {
         return [
             ExcelImportAction::make('import')
+                ->authorize(fn (): bool => static::getResource()::canCreate())
                 ->color("info")
                 ->icon('heroicon-o-arrow-up-tray'),
             Actions\CreateAction::make(),
