@@ -632,6 +632,112 @@ class AaaInventoryWorkflowTest extends TestCase
         ]);
     }
 
+    public function test_um_session_filter_failures_keep_the_entire_previous_snapshot(): void
+    {
+        config(['aaa.endpoints.router.user_manager_sessions' => true]);
+        $backend = $this->umBackend();
+        $service = app(AaaInventoryService::class);
+        $name = 'previous-account';
+        $active = ['.id'=>'*S', 'user'=>'snapshot-session', 'active'=>'yes'];
+        $sessions = Http::response([$active], 200);
+        $sessionRequests = [];
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$name, &$sessions, &$sessionRequests) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if (str_starts_with($path, '/rest/user-manager/session')) {
+                $sessionRequests[] = [$request->method(), $request->url()];
+                return $sessions;
+            }
+            return $path === '/rest/user-manager/user'
+                ? Http::response([['.id'=>'*A', 'name'=>$name]], 200)
+                : Http::response([], 200);
+        });
+        $refresh = function (string $expected, bool $optedIn = true) use ($service, $backend, &$sessionRequests): void {
+            $sessionRequests = [];
+            $id = $service->request($this->admin, $backend->id);
+            (new RefreshAaaInventory($id))->handle($service, app(AaaInventoryReader::class));
+            $this->assertSame($expected, DB::table('aaa_inventory_runs')->where('id', $id)->value('status'));
+            $this->assertSame($optedIn ? [
+                ['GET', 'https://router.example.test/rest/user-manager/session?active=true&.proplist=.id%2Cuser%2Cactive'],
+            ] : [], $sessionRequests);
+        };
+        $refresh('success');
+        $entries = AaaInventoryEntry::query()->where('aaa_backend_id', $backend->id)->orderBy('id');
+        $this->assertSame([$name, 'snapshot-session'], $entries->pluck('name')->all());
+        $previous = $entries->get()->toArray();
+        $name = 'changed-account';
+
+        $invalid = ['.id'=>'*T', 'user'=>'other-session'];
+        $failures = [Http::response([], 400), Http::response([], 404), Http::response([], 206), Http::response('{}', 200),
+            Http::response([$active, $invalid], 200)];
+        foreach ([false, 'false', 'no', null, 1, '1', 'TRUE', ['true']] as $value) {
+            $failures[] = Http::response([$active, $invalid + ['active'=>$value]], 200);
+        }
+        foreach ($failures as $sessions) {
+            $refresh('failed');
+            $this->assertSame($previous, $entries->get()->toArray());
+        }
+
+        config(['aaa.endpoints.router.user_manager_sessions' => false]);
+        $refresh('success', false);
+        $this->assertSame([$name], $entries->pluck('name')->all());
+
+        config(['aaa.endpoints.router.user_manager_sessions' => true]);
+        $sessions = Http::response([], 200);
+        $refresh('success');
+        $this->assertSame([$name], $entries->pluck('name')->all());
+    }
+
+    public function test_um_session_rows_are_read_only_and_hidden_for_opted_out_endpoints(): void
+    {
+        config(['aaa.endpoints.router.user_manager_sessions' => true, 'aaa.endpoints.other' => [
+            'type'=>'routeros', 'url'=>'https://other-router.example.test',
+        ]]);
+        $backend = $this->umBackend();
+        $other = app(AaaInventoryService::class)->save($this->admin, [
+            'name'=>'Other User Manager', 'mode'=>'user_manager', 'endpoint_key'=>'other', 'username'=>'um-reader',
+            'new_password'=>'synthetic-reader-secret', 'enabled'=>true,
+        ]);
+        $account = $this->umEntry($backend, 'um_user', 'staff-existing', 'staff-eap', false);
+        $session = $this->umEntry($backend, AaaInventoryEntry::UM_SESSION, 'staff-existing');
+        $hidden = $this->umEntry($other, AaaInventoryEntry::UM_SESSION, 'other-subscriber');
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+
+        $page = Livewire::test(AaaUserManager::class)
+            ->filterTable('category', AaaInventoryEntry::UM_SESSION)
+            ->assertCanSeeTableRecords([$session])
+            ->assertCanNotSeeTableRecords([$account, $hidden])
+            ->assertSee('Aktif menurut accounting saat snapshot');
+        foreach (['edit', 'suspend', 'resume', 'reset_password', 'delete', 'assign_profile', 'attach_limitation'] as $operation) {
+            $page->assertTableActionHidden($operation, $session);
+        }
+        $page->call('mountTableAction', 'reset_password', (string) $session)
+            ->assertSet('mountedTableActions', []);
+        $service = app(AaaLocalChangeService::class);
+        foreach ([AaaInventoryEntry::UM_SESSION => 'Operasi atau nama User Manager tidak diizinkan.',
+            'um_user' => 'Target snapshot User Manager tidak ditemukan.'] as $category => $message) {
+            try {
+                $service->request($this->admin, $backend->id, $category, 'reset_password', $session, []);
+                $this->fail('Expected session target to be rejected');
+            } catch (AaaInventoryException $e) {
+                $this->assertSame($message, $e->getMessage());
+            }
+        }
+        $this->assertSame(0, AaaLocalChange::query()->count());
+
+        $this->actingAs(User::findOrFail(2));
+        Livewire::test(AaaUserManager::class)->assertForbidden();
+
+        $this->actingAs($this->admin);
+        config(['aaa.endpoints.router.user_manager_sessions' => false]);
+        Livewire::test(AaaUserManager::class)
+            ->assertCanNotSeeTableRecords([$session, $hidden])
+            ->assertDontSee('Sesi User Manager')
+            ->assertCanSeeTableRecords([$account])
+            ->assertTableActionVisible('reset_password', $account);
+    }
+
     public function test_um_row_action_requires_a_record(): void
     {
         $backend = $this->umBackend();

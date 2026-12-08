@@ -24,11 +24,19 @@ Use the **Terbuka menurut accounting** category on the FreeRADIUS page. A row is
 
 ## MikroTik Local session snapshots
 
-Add `"sessions": true` to a RouterOS endpoint in `AAA_ENDPOINTS_JSON` to include HotSpot and PPP sessions in MikroTik Local **Test & Refresh**. The option defaults to off and applies only to Local backends. Use **Sesi HotSpot** or **Sesi PPP** in the existing category filter. **Terhubung saat snapshot** means the router reported a connection when the dataset was read. The rows are read-only and carry only the username, a hash of the RouterOS row ID, and snapshot metadata.
+Add `"sessions": true` to a RouterOS endpoint in `AAA_ENDPOINTS_JSON` to include HotSpot and PPP sessions in MikroTik Local **Test & Refresh**. The option defaults to off. Use **Sesi HotSpot** or **Sesi PPP** in the existing category filter. **Terhubung saat snapshot** means the router reported a connection when the dataset was read. The rows are read-only and carry only the username, a hash of the RouterOS row ID, and snapshot metadata.
 
 Both active lists must be readable. Unsupported paths, malformed rows, incomplete reads, or more than 5,000 rows or 4 MiB per list fail the entire refresh and retain the previous snapshot. Removing the opt-in hides its session rows immediately. The next successful refresh removes them from the stored snapshot.
 
-User Manager session records depend on NAS accounting. User Manager session snapshots are deferred until RouterOS REST can be verified to filter active records on the router without fetching session history.
+## MikroTik User Manager accounting snapshots
+
+Add `"user_manager_sessions": true` to a RouterOS endpoint to enable the **Sesi User Manager** category in User Manager **Test & Refresh**. This defaults to off and is independent of the Local `"sessions": true` option, including when both modes share an endpoint alias. **Aktif menurut accounting saat snapshot** means User Manager accounting reported the session as active when read. Missing or delayed NAS accounting updates can leave stale rows, so the snapshot cannot establish live connectivity. The rows have no actions and store only the username, a hash of the RouterOS row ID, and snapshot metadata.
+
+The reader uses `GET /rest/user-manager/session?active=true&.proplist=.id,user,active` exclusively for this dataset. It accepts only `true`, `"true"`, or `"yes"` as the returned `active` value. Missing or invalid values, a rejected filter, malformed or incomplete responses, and replies over 5,000 rows or 4 MiB fail the entire refresh and retain the previous snapshot. The reader never retries without the filter. Removing the option hides the session rows immediately, and the next successful refresh removes them from storage.
+
+Keep the option off for User Manager until the target RouterOS firmware and User Manager package pass staging verification with the dedicated read account. Use known active and inactive test sessions to confirm the GET returns every expected active row with `.id`, `user`, and an accepted `active` value and excludes inactive rows. Also verify an empty list when no sessions are active.
+
+The RouterOS REST guide documents exact GET query filters. The User Manager guide shows `/user-manager/session/print where active` and the `user` field. The exact REST request still needs device verification. [RouterOS REST guide](https://manual.mikrotik.com/docs/developer-guides/rest-api/), [User Manager guide](https://manual.mikrotik.com/docs/wireless/wifi/configuring-enterprise-and-mac-authentication/)
 
 ## Operate
 

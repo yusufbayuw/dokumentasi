@@ -103,13 +103,21 @@ class AaaInventoryReaderTest extends TestCase
         app(AaaInventoryReader::class)->read($this->backend('user_manager'));
     }
 
-    public function test_local_session_reads_are_strictly_opted_in_and_use_exact_projections(): void
+    public function test_router_session_reads_are_strictly_opted_in_and_use_mode_specific_gets(): void
     {
         $legacyEndpoint = ['type'=>'routeros', 'url'=>'https://router.example.test', 'ca'=>null];
         $baseline = hash('sha256', json_encode($legacyEndpoint, JSON_THROW_ON_ERROR));
         $sessionCalls = [];
         Http::fake(function (Request $request) use (&$sessionCalls) {
             $path = parse_url($request->url(), PHP_URL_PATH);
+            if (str_starts_with($path, '/rest/user-manager/session')) {
+                $sessionCalls[] = [$request->method(), $request->url()];
+                return Http::response([
+                    ['.id'=>'*U1', 'user'=>'fixture-user', 'active'=>true, 'address'=>'extra'],
+                    ['.id'=>'*U2', 'user'=>'fixture-user', 'active'=>'true'],
+                    ['.id'=>'*U3', 'user'=>'fixture-user', 'active'=>'yes'],
+                ], 200);
+            }
             if (in_array($path, ['/rest/ip/hotspot/active', '/rest/ppp/active'], true)) {
                 $sessionCalls[] = [$request->method(), $request->url()];
                 return Http::response([['.id'=>'*A', 'user'=>'hotspot-name', 'name'=>'ppp-name', 'address'=>'extra']], 200);
@@ -117,17 +125,27 @@ class AaaInventoryReaderTest extends TestCase
             return Http::response([], 200);
         });
         $reader = app(AaaInventoryReader::class);
-        foreach ([null, false, 'true'] as $off) {
-            config(['aaa.endpoints.test-router.sessions' => $off]);
-            $this->assertSame($baseline, AaaEndpoint::digest('mikrotik_local', 'test-router'));
-            $this->assertSame([], $reader->read($this->backend('mikrotik_local')));
+        foreach (['mikrotik_local', 'user_manager'] as $mode) {
+            foreach ([null, false, 'true'] as $off) {
+                $option = $mode === 'user_manager' ? 'user_manager_sessions' : 'sessions';
+                config(['aaa.endpoints.test-router.'.$option => $off]);
+                $this->assertSame($baseline, AaaEndpoint::digest($mode, 'test-router'));
+                $this->assertSame([], AaaEndpoint::options($mode, sessions: true));
+                $this->assertSame([], $reader->read($this->backend($mode)));
+            }
         }
+        $this->assertSame([], $sessionCalls);
+
+        $radiusBaseline = AaaEndpoint::digest('freeradius', 'radius');
         config(['aaa.endpoints.test-router.sessions' => true, 'aaa.endpoints.radius.sessions' => true]);
         $this->assertNotSame($baseline, AaaEndpoint::digest('mikrotik_local', 'test-router'));
         $this->assertSame($baseline, AaaEndpoint::digest('user_manager', 'test-router'));
-        $this->assertArrayNotHasKey('sessions', AaaEndpoint::resolve('freeradius', 'radius'));
         $this->assertSame([], $reader->read($this->backend('user_manager')));
         $this->assertSame([], $sessionCalls);
+        config(['aaa.endpoints.test-router.user_manager_sessions' => true]);
+        $this->assertNotSame($baseline, AaaEndpoint::digest('user_manager', 'test-router'));
+        $this->assertSame($radiusBaseline, AaaEndpoint::digest('freeradius', 'radius'));
+        $this->assertArrayNotHasKey('sessions', AaaEndpoint::resolve('freeradius', 'radius'));
 
         $this->assertSame([
             ['category'=>'hotspot_session', 'external_key'=>hash('sha256', '*A'), 'name'=>'hotspot-name', 'profile'=>null, 'disabled'=>null],
@@ -137,7 +155,15 @@ class AaaInventoryReaderTest extends TestCase
             ['GET', 'https://router.example.test/rest/ip/hotspot/active?.proplist=.id%2Cuser'],
             ['GET', 'https://router.example.test/rest/ppp/active?.proplist=.id%2Cname'],
         ], $sessionCalls);
-        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/user-manager/session'));
+
+        $sessionCalls = [];
+        $this->assertSame(array_map(fn ($id) => [
+            'category'=>AaaInventoryEntry::UM_SESSION, 'external_key'=>hash('sha256', $id),
+            'name'=>'fixture-user', 'profile'=>null, 'disabled'=>null,
+        ], ['*U1', '*U2', '*U3']), $reader->read($this->backend('user_manager')));
+        $this->assertSame([
+            ['GET', 'https://router.example.test/rest/user-manager/session?active=true&.proplist=.id%2Cuser%2Cactive'],
+        ], $sessionCalls);
     }
 
     public function test_radius_reads_names_and_memberships_without_selecting_secrets(): void

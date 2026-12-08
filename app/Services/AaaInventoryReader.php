@@ -48,9 +48,14 @@ class AaaInventoryReader
             'um_profile_limitation' => ['/rest/user-manager/profile-limitation', 'profile', 'limitation', null],
         ],
     ];
-    private const LOCAL_SESSION_DATASETS = [
-        AaaInventoryEntry::HOTSPOT_SESSION => ['/rest/ip/hotspot/active', 'user', null, null],
-        AaaInventoryEntry::PPP_SESSION => ['/rest/ppp/active', 'name', null, null],
+    private const ROUTER_SESSION_DATASETS = [
+        'mikrotik_local' => [
+            AaaInventoryEntry::HOTSPOT_SESSION => ['/rest/ip/hotspot/active', 'user', null, null],
+            AaaInventoryEntry::PPP_SESSION => ['/rest/ppp/active', 'name', null, null],
+        ],
+        'user_manager' => [
+            AaaInventoryEntry::UM_SESSION => ['/rest/user-manager/session', 'user', null, null],
+        ],
     ];
 
     public function read(AaaBackend $backend): array
@@ -94,16 +99,21 @@ class AaaInventoryReader
     private function readRouter(PendingRequest $client, string $mode, bool $sessions): array
     {
         $result = [];
-        $datasets = self::ROUTER_DATASETS[$mode];
-        if ($sessions) {
-            $datasets += self::LOCAL_SESSION_DATASETS;
-        }
+        $sessionDatasets = $sessions ? self::ROUTER_SESSION_DATASETS[$mode] : [];
+        $datasets = self::ROUTER_DATASETS[$mode] + $sessionDatasets;
         foreach ($datasets as $category => [$path, $nameField, $profileField, $disabledField]) {
-            $isSession = isset(self::LOCAL_SESSION_DATASETS[$category]);
+            $isSession = isset($sessionDatasets[$category]);
+            $isUserManagerSession = $category === AaaInventoryEntry::UM_SESSION;
             $rate = in_array($category, ['hotspot_profile','ppp_profile'], true);
             $details = self::UM_DETAILS[$category] ?? [];
             $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField, $rate ? 'rate-limit' : null, ...$details])));
-            $response = $client->get($path, ['.proplist' => implode(',', $projection)]);
+            $query = [];
+            if ($isUserManagerSession) {
+                $query['active'] = 'true';
+                $projection[] = 'active';
+            }
+            $query['.proplist'] = implode(',', $projection);
+            $response = $client->get($path, $query);
             $stream = $response->toPsrResponse()->getBody();
             if (! $response->successful() || ($isSession && $response->status() !== 200)) {
                 $stream->close();
@@ -130,6 +140,9 @@ class AaaInventoryReader
             foreach ($records as $row) {
                 if (! is_array($row) || ! is_string($row['.id'] ?? null) || ! preg_match('/\A\*[a-zA-Z0-9]+\z/', $row['.id'])) {
                     throw new AaaInventoryException('Identitas record RouterOS tidak valid.');
+                }
+                if ($isUserManagerSession && ! in_array($row['active'] ?? null, [true, 'true', 'yes'], true)) {
+                    throw new AaaInventoryException('Status active sesi User Manager tidak valid; snapshot lama dipertahankan.');
                 }
                 $disabled = null;
                 if ($disabledField !== null && array_key_exists($disabledField, $row)) {

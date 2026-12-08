@@ -41,7 +41,8 @@ final class AaaEndpoint
                 || ! in_array($p['path'] ?? '', ['', '/'], true)) {
                 throw new AaaInventoryException('Endpoint RouterOS harus HTTPS dengan alamat dasar yang valid.');
             }
-            $capability = $mode === 'mikrotik_local' && ($entry['sessions'] ?? false) === true ? ['sessions' => true] : [];
+            $sessionOption = $mode === 'user_manager' ? 'user_manager_sessions' : 'sessions';
+            $capability = ($entry[$sessionOption] ?? false) === true ? ['sessions' => true] : [];
             return ['type' => 'routeros', 'url' => rtrim($url, '/'), 'ca' => self::ca($entry['ca'] ?? null)] + $capability;
         }
         $database = $entry['database'] ?? '';

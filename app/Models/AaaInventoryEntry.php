@@ -10,6 +10,7 @@ class AaaInventoryEntry extends Model
     public const HOTSPOT_SESSION = 'hotspot_session';
     public const PPP_SESSION = 'ppp_session';
     public const LOCAL_SESSION_CATEGORIES = [self::HOTSPOT_SESSION, self::PPP_SESSION];
+    public const UM_SESSION = 'um_session';
     public const RADIUS_ACCOUNTING_OPEN = 'radius_accounting_open';
 
     public const CATEGORIES = [
@@ -27,6 +28,7 @@ class AaaInventoryEntry extends Model
         'um_limitation' => 'User Manager Limitations',
         'um_assignment' => 'User Manager User Profiles',
         'um_profile_limitation' => 'User Manager Profile Limitations',
+        self::UM_SESSION => 'Sesi User Manager',
         'radius_user' => 'RADIUS SQL Users',
         'radius_group' => 'RADIUS SQL Groups',
         'radius_membership' => 'RADIUS Group Memberships',

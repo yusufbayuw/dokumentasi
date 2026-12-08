@@ -22,6 +22,7 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
         abort_unless(static::canAccess(), 403);
         [$optionalCategories, $optionalEndpoints] = match (static::$mode) {
             'mikrotik_local' => [AaaInventoryEntry::LOCAL_SESSION_CATEGORIES, AaaEndpoint::options('mikrotik_local', sessions: true)],
+            'user_manager' => [[AaaInventoryEntry::UM_SESSION], AaaEndpoint::options('user_manager', sessions: true)],
             'freeradius' => [[AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN], AaaEndpoint::options('freeradius', accounting: true)],
             default => [[], []],
         };
@@ -45,6 +46,7 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
                 Tables\Columns\TextColumn::make('account_state')->label('Status tercatat')->badge()
                     ->state(fn (AaaInventoryEntry $record) => match (true) {
                         $record->category === AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN => null,
+                        $record->category === AaaInventoryEntry::UM_SESSION => 'Aktif menurut accounting saat snapshot',
                         in_array($record->category, AaaInventoryEntry::LOCAL_SESSION_CATEGORIES, true) => 'Terhubung saat snapshot',
                         $record->disabled === null => 'Tidak diketahui',
                         default => $record->disabled ? 'Disabled' : 'Enabled',
