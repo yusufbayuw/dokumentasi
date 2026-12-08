@@ -6,6 +6,8 @@ use App\Filament\Pages\Dashboard;
 use App\Filament\Widgets\InfrastructureOverview;
 use App\Filament\Widgets\OperationalReadiness;
 use App\Models\User;
+use App\Services\OperationalPeriodSummary;
+use App\Filament\Widgets\NetworkSlaOverview;
 use App\Support\OperationalStatus;
 use Filament\Facades\Filament;
 use Filament\Widgets\AccountWidget;
@@ -140,4 +142,117 @@ class OperationalDashboardTest extends TestCase
         $stats = $this->stats(OperationalReadiness::class);
         $this->assertSame('Belum ada backend aktif', $stats['AAA perlu refresh']->getValue());
     }
+    private function createReportTables(): void
+    {
+        Schema::create('device_monitoring_checks', function (Blueprint $table): void {
+            $table->id(); $table->timestamp('checked_at'); $table->string('check_type'); $table->string('status');
+        });
+        Schema::create('network_sla_daily', function (Blueprint $table): void {
+            $table->id(); $table->date('report_date');
+            foreach (['total', 'up', 'down', 'error', 'degraded', 'bad'] as $name) {
+                $table->unsignedInteger($name.'_samples')->default(0);
+            }
+        });
+        Schema::create('network_incident_events', function (Blueprint $table): void {
+            $table->id(); $table->timestamp('created_at'); $table->string('event_type');
+        });
+        Schema::create('fingerprint_fleet_items', function (Blueprint $table): void {
+            $table->id(); $table->timestamp('created_at'); $table->string('status');
+        });
+    }
+
+    public function test_period_report_is_permission_scoped_and_excludes_today_and_old_data(): void
+    {
+        $operator = User::create(['name' => 'Operator', 'username' => 'qa-report']);
+        $this->actingAs($operator);
+        $this->assertFalse(OperationalPeriodSummary::canView());
+        $actions = (new ReflectionMethod(Dashboard::class, 'getHeaderActions'))->invoke(new Dashboard());
+        $this->assertTrue($actions[0]->isHidden());
+        try {
+            app(OperationalPeriodSummary::class)->report();
+            $this->fail('Report must deny unauthorized users before querying');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+        }
+
+        // Deliberately do not create any other module's table.
+        Schema::create('device_monitoring_checks', function (Blueprint $table): void {
+            $table->id(); $table->timestamp('checked_at'); $table->string('check_type'); $table->string('status');
+        });
+        $operator->givePermissionTo(Permission::findOrCreate('view_any_device', 'web'));
+        $this->assertTrue(OperationalPeriodSummary::canView());
+        $this->assertFalse($actions[0]->isHidden());
+        $empty = app(OperationalPeriodSummary::class)->report();
+        $this->assertSame('Belum terukur', $empty['rows'][0]['cells'][2]['value']);
+        foreach ([
+            [1, 'online'], [1, 'online'], [1, 'online'], [1, 'offline'], [1, 'error'],
+            [7, 'online'], [30, 'offline'], [31, 'offline'], [0, 'offline'],
+        ] as [$age, $status]) {
+            DB::table('device_monitoring_checks')->insert([
+                'checked_at' => now()->subDays($age)->startOfDay(), 'status' => $status, 'check_type' => 'icmp',
+            ]);
+        }
+        DB::table('device_monitoring_checks')->insert([
+            'checked_at' => now()->subDay(), 'status' => 'offline', 'check_type' => 'other',
+        ]);
+        $report = app(OperationalPeriodSummary::class)->report();
+        $this->assertCount(1, $report['rows']);
+        $this->assertSame(['2026-12-07', '2026-12-01', '2026-11-08'], array_column($report['periods'], 'from'));
+        $this->assertSame(['2026-12-07', '2026-12-07', '2026-12-07'], array_column($report['periods'], 'until'));
+        $this->assertSame(['75,00% terjangkau', '80,00% terjangkau', '66,67% terjangkau'],
+            array_column($report['rows'][0]['cells'], 'value'));
+        $this->assertStringContainsString('1 hasil lain/error; 1/1 hari', $report['rows'][0]['cells'][0]['detail']);
+        $this->assertStringContainsString('3/30 hari memiliki data', $report['rows'][0]['cells'][2]['detail']);
+        $html = view('filament.pages.modals.operational-report', $report)->render();
+        $this->assertStringContainsString('75,00% terjangkau', $html);
+        $this->assertStringNotContainsString('Operasi fingerprint', $html);
+    }
+
+    public function test_period_report_uses_weighted_samples_and_preserves_incident_reopen_events(): void
+    {
+        $this->createReportTables();
+        config(['network_quality.enabled' => true, 'network_quality.incidents.enabled' => true]);
+        $admin = User::create(['name' => 'Admin', 'username' => 'qa-report-admin']);
+        $admin->assignRole(Role::findOrCreate('super_admin', 'web'));
+        $admin->givePermissionTo(Permission::findOrCreate('view_any_device', 'web'));
+        $this->actingAs($admin);
+        foreach ([
+            [1, 9, 1, 2], [1, 0, 9, 0], [7, 0, 0, 5], [30, 10, 0, 0], [0, 100, 0, 0], [31, 100, 0, 0],
+        ] as [$age, $up, $down, $error]) {
+            DB::table('network_sla_daily')->insert([
+                'report_date' => now()->subDays($age)->toDateString(), 'up_samples' => $up,
+                'down_samples' => $down, 'error_samples' => $error, 'total_samples' => $up + $down + $error,
+                'degraded_samples' => 1,
+            ]);
+        }
+        foreach (['opened', 'reopened', 'resolved', 'resolved_manually', 'acknowledged'] as $event) {
+            DB::table('network_incident_events')->insert(['created_at' => now()->subDay(), 'event_type' => $event]);
+        }
+        DB::table('network_incident_events')->insert(['created_at' => now(), 'event_type' => 'opened']);
+        foreach (['success', 'timeout', 'uncertain', 'queued', 'skipped'] as $status) {
+            DB::table('fingerprint_fleet_items')->insert(['created_at' => now()->subDay(), 'status' => $status]);
+        }
+        DB::table('fingerprint_fleet_items')->insert(['created_at' => now(), 'status' => 'success']);
+        $report = app(OperationalPeriodSummary::class)->report();
+        $rows = collect($report['rows'])->keyBy('label');
+        $this->assertCount(4, $rows);
+        $this->assertSame('47,37% terjangkau', $rows['Kualitas layanan jaringan']['cells'][0]['value']);
+        $this->assertStringContainsString('7 hasil lain/error; 2/7 hari', $rows['Kualitas layanan jaringan']['cells'][1]['detail']);
+        $this->assertStringContainsString('2 sampel kualitas menurun/buruk', $rows['Kualitas layanan jaringan']['cells'][0]['detail']);
+        $this->assertSame('2 dibuka', $rows['Insiden jaringan']['cells'][0]['value']);
+        $this->assertStringContainsString('2 diselesaikan', $rows['Insiden jaringan']['cells'][0]['detail']);
+        $this->assertSame('1 berhasil', $rows['Operasi fingerprint']['cells'][0]['value']);
+        $this->assertStringContainsString('2 gagal/tidak pasti; 2 lainnya', $rows['Operasi fingerprint']['cells'][0]['detail']);
+        $sla = $this->stats(NetworkSlaOverview::class);
+        $this->assertSame('65.52%', $sla['Terjangkau saat diperiksa']->getValue());
+        $this->assertStringContainsString('3/30 hari memiliki data', $sla['Sampel (30 hari)']->getDescription());
+
+        $admin->removeRole('super_admin');
+        $report = app(OperationalPeriodSummary::class)->report();
+        $this->assertCount(3, $report['rows']);
+        $this->assertNotContains('Operasi fingerprint', array_column($report['rows'], 'label'));
+        config(['network_quality.incidents.enabled' => false]);
+        $this->assertCount(1, app(OperationalPeriodSummary::class)->report()['rows']);
+    }
+
 }

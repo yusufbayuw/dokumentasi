@@ -110,6 +110,8 @@ Dashboard utama menampilkan pekerjaan yang perlu diperiksa, bukan semua grafik m
 
 Super admin dapat melihat tick scheduler terakhir dan jumlah antrean database yang sudah siap lebih dari lima menit. Scheduler menyimpan satu timestamp di cache; gunakan cache bersama antara proses web dan scheduler. Antrean kosong bukan bukti worker aktif. Data tanpa sampel atau yang sudah lama tidak dianggap sehat.
 
+Tombol **Ringkasan laporan** di dashboard menampilkan kemarin, 7 dan 30 hari terakhir (hari yang telah selesai). Ringkasan dihitung otomatis saat dibuka dari riwayat ICMP, rekap jaringan harian, event insiden, dan operasi fleet fingerprint, hanya untuk modul yang dapat diakses pengguna. Hari tanpa data dan error kolektor tidak dianggap downtime atau kondisi sehat. Status operasi fleet adalah status terbaru untuk operasi yang dibuat pada periode tersebut. Tautan membuka halaman rincian existing. Tidak perlu scheduler tambahan atau mengatur penerima laporan; belum ada distribusi laporan melalui email otomatis.
+
 ## Monitoring
 
 ```dotenv
