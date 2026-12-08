@@ -17,11 +17,13 @@ class ListTopologies extends ListRecords
     {
         return [
             ExcelImportAction::make('update')
+                ->authorize(fn (): bool => static::getResource()::canCreate() && (auth()->user()?->can('update_topology') ?? false))
                 ->label('Update')
                 ->icon('heroicon-o-arrow-path')
                 ->color("success")
                 ->use(TopologyImport::class),
             ExcelImportAction::make('import')
+                ->authorize(fn (): bool => static::getResource()::canCreate())
                 ->color("info")
                 ->icon('heroicon-o-arrow-up-tray'),
             Actions\CreateAction::make(),
