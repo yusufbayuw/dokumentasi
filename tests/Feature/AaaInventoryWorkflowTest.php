@@ -64,10 +64,10 @@ class AaaInventoryWorkflowTest extends TestCase
         $this->app->instance(ActivityLogger::class,$logger);
     }
 
-    private function createBackend(): AaaBackend
+    private function createBackend(string $endpoint = 'router'): AaaBackend
     {
         return app(AaaInventoryService::class)->save($this->admin, [
-            'name'=>'Router test','mode'=>'mikrotik_local','endpoint_key'=>'router','username'=>'read-user',
+            'name'=>'Router test','mode'=>'mikrotik_local','endpoint_key'=>$endpoint,'username'=>'read-user',
             'new_password'=>'synthetic-only-password','enabled'=>true,
         ]);
     }
@@ -277,6 +277,100 @@ class AaaInventoryWorkflowTest extends TestCase
             ->assertNotDispatched('open-modal')
             ->call('mountTableAction', 'reset_password', (string) $entryId)
             ->assertSet('mountedTableActions', ['reset_password']);
+    }
+
+    public function test_local_session_read_failures_preserve_the_entire_previous_snapshot(): void
+    {
+        config(['aaa.endpoints.router.sessions' => true]);
+        $backend = $this->createBackend();
+        $service = app(AaaInventoryService::class);
+        $name = 'previous-account';
+        $ppp = Http::response([['.id'=>'*P', 'name'=>'snapshot-ppp']], 200);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$name, &$ppp) {
+            return match (parse_url($request->url(), PHP_URL_PATH)) {
+                '/rest/ip/hotspot/user' => Http::response([['.id'=>'*U', 'name'=>$name]], 200),
+                '/rest/ip/hotspot/active' => Http::response([['.id'=>'*H', 'user'=>'snapshot-hotspot']], 200),
+                '/rest/ppp/active' => $ppp,
+                default => Http::response([], 200),
+            };
+        });
+        $refresh = function (string $expected) use ($service, $backend): void {
+            $id = $service->request($this->admin, $backend->id);
+            (new RefreshAaaInventory($id))->handle($service, app(AaaInventoryReader::class));
+            $this->assertSame($expected, DB::table('aaa_inventory_runs')->where('id', $id)->value('status'));
+        };
+        $refresh('success');
+        $entries = AaaInventoryEntry::query()->where('aaa_backend_id', $backend->id)->orderBy('id');
+        $this->assertSame([$name, 'snapshot-hotspot', 'snapshot-ppp'], $entries->pluck('name')->all());
+        $previous = $entries->get()->toArray();
+        $name = 'changed-account';
+
+        foreach ([
+            Http::response([], 404),
+            Http::response([], 206),
+            Http::response('{}', 200),
+            Http::response([['.id'=>'*P', 'user'=>'wrong-field']], 200),
+            Http::response([['.id'=>'invalid', 'name'=>'snapshot-ppp']], 200),
+            Http::response(array_map(fn ($id) => ['.id'=>'*'.$id, 'name'=>'snapshot-ppp'],
+                range(1, AaaInventoryReader::MAX_ROWS + 1)), 200),
+            Http::response(str_repeat(' ', AaaInventoryReader::MAX_BYTES).'[{".id":"*P","name":"snapshot-ppp"}]', 200),
+        ] as $failure) {
+            $ppp = $failure;
+            $refresh('failed');
+            $this->assertSame($previous, $entries->get()->toArray());
+        }
+
+        config(['aaa.endpoints.router.sessions' => false]);
+        $refresh('success');
+        $this->assertSame([$name], $entries->pluck('name')->all());
+    }
+
+    public function test_local_session_rows_are_read_only_and_hidden_for_opted_out_endpoints(): void
+    {
+        config(['aaa.endpoints.router.sessions' => true, 'aaa.endpoints.other' => [
+            'type'=>'routeros', 'url'=>'https://other-router.example.test',
+        ]]);
+        $backend = $this->localBackend();
+        $other = $this->createBackend('other');
+        $name = 'ytb-aaa-subscriber';
+        $account = $this->localEntry($backend, $name);
+        $hidden = $this->localEntry($other, $name, 'hotspot_session', null, null);
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        $changeService = app(AaaLocalChangeService::class);
+        $sessions = [];
+        foreach (['hotspot_session', 'ppp_session'] as $category) {
+            $session = $this->localEntry($backend, $name, $category, null, null);
+            $sessions[] = $session;
+            $page = Livewire::test(AaaMikrotikLocal::class)
+                ->filterTable('category', $category)
+                ->assertCanSeeTableRecords([$session])
+                ->assertCanNotSeeTableRecords([$hidden, $account])
+                ->assertSee('Terhubung saat snapshot');
+            foreach (['edit', 'suspend', 'resume', 'reset_password', 'delete'] as $operation) {
+                $page->assertTableActionHidden($operation, $session);
+            }
+            $page->call('mountTableAction', 'reset_password', (string) $session)
+                ->assertSet('mountedTableActions', []);
+            foreach ([$category => 'Kategori, operasi atau nama target tidak diizinkan.',
+                'hotspot_user' => 'Target snapshot tidak ditemukan pada backend ini.'] as $target => $message) {
+                try {
+                    $changeService->request($this->admin, $backend->id, $target, 'reset_password', $session, []);
+                    $this->fail('Expected session target to be rejected');
+                } catch (AaaInventoryException $e) {
+                    $this->assertSame($message, $e->getMessage());
+                }
+            }
+        }
+        $this->assertSame(0, AaaLocalChange::query()->count());
+        config(['aaa.endpoints.router.sessions' => false]);
+        Livewire::test(AaaMikrotikLocal::class)
+            ->assertCanNotSeeTableRecords([...$sessions, $hidden])
+            ->assertDontSee('Sesi HotSpot')
+            ->assertDontSee('Sesi PPP')
+            ->assertCanSeeTableRecords([$account])
+            ->assertTableActionVisible('reset_password', $account);
     }
 
     public function test_local_create_uses_separate_writer_and_clears_pending_secret_before_send(): void

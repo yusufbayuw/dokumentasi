@@ -48,6 +48,10 @@ class AaaInventoryReader
             'um_profile_limitation' => ['/rest/user-manager/profile-limitation', 'profile', 'limitation', null],
         ],
     ];
+    private const LOCAL_SESSION_DATASETS = [
+        AaaInventoryEntry::HOTSPOT_SESSION => ['/rest/ip/hotspot/active', 'user', null, null],
+        AaaInventoryEntry::PPP_SESSION => ['/rest/ppp/active', 'name', null, null],
+    ];
 
     public function read(AaaBackend $backend): array
     {
@@ -60,7 +64,8 @@ class AaaInventoryReader
                     $rows = array_merge($rows, $this->readAccounting($pdo));
                 }
             } else {
-                $rows = $this->readRouter($this->routerClient($endpoint, $backend->username, $backend->password), $backend->mode);
+                $rows = $this->readRouter($this->routerClient($endpoint, $backend->username, $backend->password),
+                    $backend->mode, isset($endpoint['sessions']));
             }
             $seen = [];
             foreach ($rows as $row) {
@@ -86,16 +91,21 @@ class AaaInventoryReader
             ->withOptions(['verify' => $endpoint['ca'] ?? true, 'allow_redirects' => false, 'stream'=>true, 'read_timeout'=>3]);
     }
 
-    private function readRouter(PendingRequest $client, string $mode): array
+    private function readRouter(PendingRequest $client, string $mode, bool $sessions): array
     {
         $result = [];
-        foreach (self::ROUTER_DATASETS[$mode] as $category => [$path, $nameField, $profileField, $disabledField]) {
+        $datasets = self::ROUTER_DATASETS[$mode];
+        if ($sessions) {
+            $datasets += self::LOCAL_SESSION_DATASETS;
+        }
+        foreach ($datasets as $category => [$path, $nameField, $profileField, $disabledField]) {
+            $isSession = isset(self::LOCAL_SESSION_DATASETS[$category]);
             $rate = in_array($category, ['hotspot_profile','ppp_profile'], true);
             $details = self::UM_DETAILS[$category] ?? [];
             $projection = array_values(array_unique(array_filter(['.id', $nameField, $profileField, $disabledField, $rate ? 'rate-limit' : null, ...$details])));
             $response = $client->get($path, ['.proplist' => implode(',', $projection)]);
             $stream = $response->toPsrResponse()->getBody();
-            if (! $response->successful()) {
+            if (! $response->successful() || ($isSession && $response->status() !== 200)) {
                 $stream->close();
                 throw new AaaInventoryException('RouterOS menolak pembacaan '.$category.' (HTTP '.$response->status().').');
             }
@@ -113,7 +123,8 @@ class AaaInventoryReader
                 $stream->close();
             }
             $records = json_decode($body, true, 32, JSON_THROW_ON_ERROR);
-            if (! is_array($records) || ! array_is_list($records) || count($records) > self::MAX_ROWS) {
+            if (! is_array($records) || ! array_is_list($records) || count($records) > self::MAX_ROWS
+                || ($isSession && ! str_starts_with(ltrim($body), '['))) {
                 throw new AaaInventoryException('Daftar RouterOS tidak valid atau melampaui batas inventaris.');
             }
             foreach ($records as $row) {

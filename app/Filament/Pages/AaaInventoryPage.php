@@ -20,19 +20,17 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
     public function table(Table $table): Table
     {
         abort_unless(static::canAccess(), 403);
-        $categories = static::$categories;
-        $accountingEndpoints = static::$mode === 'freeradius'
-            ? array_keys(AaaEndpoint::options('freeradius', accounting: true))
-            : [];
-        $openAccounting = AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN;
-        if ($accountingEndpoints !== []) {
-            $categories[] = $openAccounting;
-        }
+        [$optionalCategories, $optionalEndpoints] = match (static::$mode) {
+            'mikrotik_local' => [AaaInventoryEntry::LOCAL_SESSION_CATEGORIES, AaaEndpoint::options('mikrotik_local', sessions: true)],
+            'freeradius' => [[AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN], AaaEndpoint::options('freeradius', accounting: true)],
+            default => [[], []],
+        };
+        $categories = $optionalEndpoints === [] ? static::$categories : [...static::$categories, ...$optionalCategories];
         return $table->query(AaaInventoryEntry::query()
                 ->whereHas('backend', fn ($q)=>$q->where('mode',static::$mode))
                 ->whereIn('category', $categories)
-                ->when($accountingEndpoints, fn ($q) => $q->where(fn ($q) => $q->where('category', '!=', $openAccounting)
-                    ->orWhereHas('backend', fn ($q) => $q->whereIn('endpoint_key', $accountingEndpoints))))
+                ->when($optionalEndpoints, fn ($q) => $q->where(fn ($q) => $q->whereNotIn('category', $optionalCategories)
+                    ->orWhereHas('backend', fn ($q) => $q->whereIn('endpoint_key', array_keys($optionalEndpoints)))))
                 ->with(['backend:id,name,mode,enabled,last_status,last_success_at,endpoint_key,username','backend.localWriter:aaa_backend_id,username,enabled']))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Nama user / profil')->searchable()->sortable(),
@@ -46,13 +44,14 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
                     ->placeholder('—')->visible(static::$mode==='user_manager')->toggleable(),
                 Tables\Columns\TextColumn::make('account_state')->label('Status tercatat')->badge()
                     ->state(fn (AaaInventoryEntry $record) => match (true) {
-                        $record->category === $openAccounting => null,
+                        $record->category === AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN => null,
+                        in_array($record->category, AaaInventoryEntry::LOCAL_SESSION_CATEGORIES, true) => 'Terhubung saat snapshot',
                         $record->disabled === null => 'Tidak diketahui',
                         default => $record->disabled ? 'Disabled' : 'Enabled',
                     })
                     ->color(fn ($state)=>match($state){'Enabled'=>'success','Disabled'=>'danger',default=>'gray'}),
                 Tables\Columns\TextColumn::make('accounting_updated_at')->label('Pembaruan accounting terakhir')
-                    ->placeholder('—')->visible($accountingEndpoints !== []),
+                    ->placeholder('—')->visible(static::$mode === 'freeradius' && $optionalEndpoints !== []),
                 Tables\Columns\TextColumn::make('updated_at')->label('Waktu snapshot')->dateTime('d/m/Y H:i')->sortable(),
                 Tables\Columns\TextColumn::make('freshness')->label('Kualitas snapshot')->badge()
                     ->state(fn (AaaInventoryEntry $record)=>$record->backend?->enabled

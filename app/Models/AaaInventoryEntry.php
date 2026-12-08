@@ -7,6 +7,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class AaaInventoryEntry extends Model
 {
+    public const HOTSPOT_SESSION = 'hotspot_session';
+    public const PPP_SESSION = 'ppp_session';
+    public const LOCAL_SESSION_CATEGORIES = [self::HOTSPOT_SESSION, self::PPP_SESSION];
     public const RADIUS_ACCOUNTING_OPEN = 'radius_accounting_open';
 
     public const CATEGORIES = [
@@ -16,6 +19,8 @@ class AaaInventoryEntry extends Model
         'ppp_profile' => 'PPP Profiles',
         'system_user' => 'System Users (administrasi router)',
         'system_group' => 'System Groups',
+        self::HOTSPOT_SESSION => 'Sesi HotSpot',
+        self::PPP_SESSION => 'Sesi PPP',
         'um_user' => 'User Manager Users',
         'um_group' => 'User Manager Groups',
         'um_profile' => 'User Manager Profiles',

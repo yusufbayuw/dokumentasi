@@ -103,6 +103,43 @@ class AaaInventoryReaderTest extends TestCase
         app(AaaInventoryReader::class)->read($this->backend('user_manager'));
     }
 
+    public function test_local_session_reads_are_strictly_opted_in_and_use_exact_projections(): void
+    {
+        $legacyEndpoint = ['type'=>'routeros', 'url'=>'https://router.example.test', 'ca'=>null];
+        $baseline = hash('sha256', json_encode($legacyEndpoint, JSON_THROW_ON_ERROR));
+        $sessionCalls = [];
+        Http::fake(function (Request $request) use (&$sessionCalls) {
+            $path = parse_url($request->url(), PHP_URL_PATH);
+            if (in_array($path, ['/rest/ip/hotspot/active', '/rest/ppp/active'], true)) {
+                $sessionCalls[] = [$request->method(), $request->url()];
+                return Http::response([['.id'=>'*A', 'user'=>'hotspot-name', 'name'=>'ppp-name', 'address'=>'extra']], 200);
+            }
+            return Http::response([], 200);
+        });
+        $reader = app(AaaInventoryReader::class);
+        foreach ([null, false, 'true'] as $off) {
+            config(['aaa.endpoints.test-router.sessions' => $off]);
+            $this->assertSame($baseline, AaaEndpoint::digest('mikrotik_local', 'test-router'));
+            $this->assertSame([], $reader->read($this->backend('mikrotik_local')));
+        }
+        config(['aaa.endpoints.test-router.sessions' => true, 'aaa.endpoints.radius.sessions' => true]);
+        $this->assertNotSame($baseline, AaaEndpoint::digest('mikrotik_local', 'test-router'));
+        $this->assertSame($baseline, AaaEndpoint::digest('user_manager', 'test-router'));
+        $this->assertArrayNotHasKey('sessions', AaaEndpoint::resolve('freeradius', 'radius'));
+        $this->assertSame([], $reader->read($this->backend('user_manager')));
+        $this->assertSame([], $sessionCalls);
+
+        $this->assertSame([
+            ['category'=>'hotspot_session', 'external_key'=>hash('sha256', '*A'), 'name'=>'hotspot-name', 'profile'=>null, 'disabled'=>null],
+            ['category'=>'ppp_session', 'external_key'=>hash('sha256', '*A'), 'name'=>'ppp-name', 'profile'=>null, 'disabled'=>null],
+        ], $reader->read($this->backend('mikrotik_local')));
+        $this->assertSame([
+            ['GET', 'https://router.example.test/rest/ip/hotspot/active?.proplist=.id%2Cuser'],
+            ['GET', 'https://router.example.test/rest/ppp/active?.proplist=.id%2Cname'],
+        ], $sessionCalls);
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/user-manager/session'));
+    }
+
     public function test_radius_reads_names_and_memberships_without_selecting_secrets(): void
     {
         $reader = $this->radiusReader($this->radiusFixture());

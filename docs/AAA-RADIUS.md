@@ -22,6 +22,14 @@ Add `"accounting": true` to a FreeRADIUS endpoint in `AAA_ENDPOINTS_JSON` to inc
 
 Use the **Terbuka menurut accounting** category on the FreeRADIUS page. A row is open when `acctstoptime` is NULL. A missing Stop record can leave a stale entry, so the snapshot does not establish current online status. The last accounting update uses the source database's time and may be blank. Only the username, optional group, last update, and a hash of the database row ID are stored. Over 5,000 open rows, unsupported required columns, or an incomplete read fail the entire refresh and retain the previous snapshot. Removing the opt-in hides its accounting rows. The next successful refresh replaces them with the ordinary inventory.
 
+## MikroTik Local session snapshots
+
+Add `"sessions": true` to a RouterOS endpoint in `AAA_ENDPOINTS_JSON` to include HotSpot and PPP sessions in MikroTik Local **Test & Refresh**. The option defaults to off and applies only to Local backends. Use **Sesi HotSpot** or **Sesi PPP** in the existing category filter. **Terhubung saat snapshot** means the router reported a connection when the dataset was read. The rows are read-only and carry only the username, a hash of the RouterOS row ID, and snapshot metadata.
+
+Both active lists must be readable. Unsupported paths, malformed rows, incomplete reads, or more than 5,000 rows or 4 MiB per list fail the entire refresh and retain the previous snapshot. Removing the opt-in hides its session rows immediately. The next successful refresh removes them from the stored snapshot.
+
+User Manager session records depend on NAS accounting. User Manager session snapshots are deferred until RouterOS REST can be verified to filter active records on the router without fetching session history.
+
 ## Operate
 
 1. Apply migrations, clear config cache, start a dedicated supervised AAA worker as the normal application OS user:

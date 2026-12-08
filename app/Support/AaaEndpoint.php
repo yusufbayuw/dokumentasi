@@ -6,7 +6,7 @@ use App\Models\AaaBackend;
 
 final class AaaEndpoint
 {
-    public static function options(string $mode, bool $accounting = false): array
+    public static function options(string $mode, bool $accounting = false, bool $sessions = false): array
     {
         $options = [];
         foreach ((array) config('aaa.endpoints', []) as $key => $value) {
@@ -15,7 +15,7 @@ final class AaaEndpoint
             }
             try {
                 $endpoint = self::resolve($mode, $key);
-                if (! $accounting || isset($endpoint['accounting'])) {
+                if ((! $accounting || isset($endpoint['accounting'])) && (! $sessions || isset($endpoint['sessions']))) {
                     $options[$key] = $key;
                 }
             } catch (AaaInventoryException $e) {
@@ -41,7 +41,8 @@ final class AaaEndpoint
                 || ! in_array($p['path'] ?? '', ['', '/'], true)) {
                 throw new AaaInventoryException('Endpoint RouterOS harus HTTPS dengan alamat dasar yang valid.');
             }
-            return ['type' => 'routeros', 'url' => rtrim($url, '/'), 'ca' => self::ca($entry['ca'] ?? null)];
+            $capability = $mode === 'mikrotik_local' && ($entry['sessions'] ?? false) === true ? ['sessions' => true] : [];
+            return ['type' => 'routeros', 'url' => rtrim($url, '/'), 'ca' => self::ca($entry['ca'] ?? null)] + $capability;
         }
         $database = $entry['database'] ?? '';
         if (($entry['type'] ?? null) !== 'freeradius' || ! is_string($database)
