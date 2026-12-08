@@ -75,5 +75,8 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Frontend dependency security audit
+        run: npm audit --audit-level=low
+
       - name: Build Vite assets
         run: npm run build

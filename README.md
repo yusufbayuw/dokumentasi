@@ -43,7 +43,7 @@ DeviceInterface ───── DeviceConnection ───── DeviceInterface
 - PHP 8.2+ (PHP 8.4 direkomendasikan untuk instalasi baru)
 - MySQL / MariaDB
 - Composer
-- Node.js + NPM
+- Node.js 22.12+ (atau 24 LTS) + npm untuk build frontend
 - Perintah `ping`
 - Laravel scheduler aktif
 - Queue worker aktif
@@ -53,7 +53,7 @@ DeviceInterface ───── DeviceConnection ───── DeviceInterface
 
 ```bash
 composer install
-npm install
+npm ci
 npm run build
 cp .env.example .env
 php artisan key:generate
@@ -154,7 +154,7 @@ Backup operasional harus mencakup database, `storage/public`, `APP_KEY`, dan kon
 
 ## Quality Guard / CI
 
-GitHub Actions menjalankan PHP syntax lint, Composer validation/install, test suite pada PHP 8.2 dan 8.4, audit dependency Composer wajib lulus, dan frontend build.
+GitHub Actions menjalankan PHP syntax lint, Composer validation/install, test suite pada PHP 8.2 dan 8.4, audit dependency Composer dan npm wajib lulus, dan frontend build.
 
 ## Upgrade Framework
 
