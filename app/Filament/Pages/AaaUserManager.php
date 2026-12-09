@@ -74,6 +74,7 @@ class AaaUserManager extends AaaInventoryPage
     protected function getHeaderActions(): array
     {
         return [
+            ...parent::getHeaderActions(),
             Action::make('createUserManager')->label('Tambah User / Group / Profile / Limitation')->icon('heroicon-o-plus')
                 ->visible(fn():bool=>static::canAccess() && count(self::backends())>0)
                 ->modalDescription('Akun baru disabled. Group memakai preset yang disetujui operator; profile dan limitation dihubungkan melalui tindakan terpisah.')

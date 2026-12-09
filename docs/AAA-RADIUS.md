@@ -62,3 +62,7 @@ The RouterOS REST guide documents exact GET query filters. The User Manager guid
 ## Roadmap / acceptance
 
 Phase 1: endpoint registry, encrypted connection profiles, manual queued read-only inventory, history. Verify UI, access controls, RouterOS v7 REST and real SQL TLS/socket. Phase 2: controlled provisioning per backend, password reset, capability mapping and safe System User isolation. Phase 3: unified identities/assignments, migration preview, reconciliation and rollback. Never automatically switch a router to RADIUS or remove its local emergency account.
+
+## Excel (XLSX)
+
+See [AAA-XLSX.md](AAA-XLSX.md) for filtered export, mode-specific templates and guarded imports across all three modes.

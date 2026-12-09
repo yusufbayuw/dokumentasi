@@ -105,6 +105,7 @@ class AaaFreeRadius extends AaaInventoryPage
     protected function getHeaderActions(): array
     {
         return [
+            ...parent::getHeaderActions(),
             Action::make('createRadiusUser')->label('Tambah User')->icon('heroicon-o-plus')
                 ->visible(fn () => self::backends() !== [])
                 ->form([

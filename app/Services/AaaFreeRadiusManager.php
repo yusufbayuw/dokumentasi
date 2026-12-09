@@ -74,6 +74,59 @@ class AaaFreeRadiusManager
         }
     }
 
+    private function prepare(AaaBackend $backend, string $category, string $operation, ?int $entryId,
+        #[\SensitiveParameter] array $data): array
+    {
+        if (($operation === 'create') !== ($entryId === null)) {
+            throw new AaaInventoryException('Target perubahan tidak valid.');
+        }
+        $name = $entryId === null ? ($data['name'] ?? null) : $this->record($backend, $category, $entryId)->name;
+        if (! is_string($name)) {
+            throw new AaaInventoryException('Nama wajib diisi.');
+        }
+        $this->assertName($backend, $name);
+        $rules = [];
+        if ($category === 'radius_user') {
+            if (in_array($operation, ['create', 'reset_password'], true)) {
+                $rules['new_password'] = ['required', 'string', 'min:12', 'max:128', 'regex:/\A[ -~]+\z/'];
+            }
+            if (in_array($operation, ['create', 'edit'], true)) {
+                $rules['group'] = ['nullable', 'string', 'max:64'];
+            }
+            if (in_array($operation, ['create', 'edit'], true)) {
+                $rules['enabled'] = ['required', 'boolean'];
+            }
+        } elseif ($category === 'radius_membership') {
+            if (! AaaInventoryEntry::query()->where('aaa_backend_id', $backend->id)
+                ->where('category', 'radius_user')->where('name', $name)->exists()) {
+                throw new AaaInventoryException('User belum tersedia pada snapshot backend.');
+            }
+            $rules['group'] = ['required', 'string', 'max:64'];
+        } elseif (in_array($operation, ['create', 'edit'], true)) {
+            $rules = ['upload' => ['required', 'integer', 'min:1', 'max:100000'],
+                'download' => ['required', 'integer', 'min:1', 'max:100000'],
+                'session_timeout' => ['nullable', 'integer', 'min:60', 'max:31536000']];
+        }
+        $validator = Validator::make($data, $rules);
+        if ($validator->fails()) {
+            throw new AaaInventoryException('Isian FreeRADIUS tidak valid.');
+        }
+        $input = $validator->validated();
+        if (isset($input['group']) && $input['group'] !== '') {
+            $this->assertName($backend, $input['group']);
+            if (! AaaInventoryEntry::query()->where('aaa_backend_id', $backend->id)
+                ->where('category', 'radius_group')->where('name', $input['group'])->exists()) {
+                throw new AaaInventoryException('Grup tidak ada pada snapshot backend.');
+            }
+        } elseif (array_key_exists('group', $input)) {
+            $input['group'] = null;
+        }
+        if (array_key_exists('session_timeout', $input) && $input['session_timeout'] === '') {
+            $input['session_timeout'] = null;
+        }
+        return [$name, $input];
+    }
+
     /** Mutate only the selected endpoint. Return whether inventory refresh was queued. */
     public function change(User $actor, int $backendId, string $category, string $operation, ?int $entryId,
         #[\SensitiveParameter] array $data): bool
@@ -86,6 +139,24 @@ class AaaFreeRadiusManager
             throw new AaaInventoryException('Operasi FreeRADIUS tidak didukung.');
         }
 
+        return $this->write($actor, $backendId, $category, $operation, $entryId, [$data]);
+    }
+
+    public function importCreates(User $actor, int $backendId, string $category, #[\SensitiveParameter] array $rows): bool
+    {
+        abort_unless(AaaAccess::allowed($actor), 403);
+        if (! in_array($category, ['radius_user', 'radius_group', 'radius_membership'], true) || $rows === [] || count($rows) > 25) {
+            throw new AaaInventoryException('Impor FreeRADIUS memerlukan 1–25 baris dengan jenis yang didukung.');
+        }
+        if ($category === 'radius_user') {
+            $rows = array_map(fn (array $row) => array_replace($row, ['enabled'=>false]), $rows);
+        }
+        return $this->write($actor, $backendId, $category, 'create', null, $rows);
+    }
+
+    private function write(User $actor, int $backendId, string $category, string $operation, ?int $entryId,
+        #[\SensitiveParameter] array $rows): bool
+    {
         $lock = Cache::lock(AaaInventoryService::lockKey($backendId), 220);
         if (! $lock->get()) {
             throw new AaaInventoryException('Backend sedang diproses.');
@@ -96,50 +167,17 @@ class AaaFreeRadiusManager
                 ->whereIn('status', ['queued', 'running'])->exists()) {
                 throw new AaaInventoryException('Tunggu refresh inventaris selesai.');
             }
-            if (($operation === 'create') !== ($entryId === null)) {
-                throw new AaaInventoryException('Target perubahan tidak valid.');
-            }
-            $name = $entryId === null ? ($data['name'] ?? null) : $this->record($backend, $category, $entryId)->name;
-            if (! is_string($name)) {
-                throw new AaaInventoryException('Nama wajib diisi.');
-            }
-            $this->assertName($backend, $name);
-            $rules = [];
-            if ($category === 'radius_user') {
-                if (in_array($operation, ['create', 'reset_password'], true)) {
-                    $rules['new_password'] = ['required', 'string', 'min:12', 'max:128', 'regex:/\A[ -~]+\z/'];
-                }
-                if (in_array($operation, ['create', 'edit'], true)) {
-                    $rules['group'] = ['nullable', 'string', 'max:64'];
-                }
-                if (in_array($operation, ['create', 'edit'], true)) {
-                    $rules['enabled'] = ['required', 'boolean'];
-                }
-            } elseif (in_array($operation, ['create', 'edit'], true)) {
-                $rules = ['upload' => ['required', 'integer', 'min:1', 'max:100000'],
-                    'download' => ['required', 'integer', 'min:1', 'max:100000'],
-                    'session_timeout' => ['nullable', 'integer', 'min:60', 'max:31536000']];
-            }
-            $validator = Validator::make($data, $rules);
-            if ($validator->fails()) {
-                throw new AaaInventoryException('Isian FreeRADIUS tidak valid.');
-            }
-            $input = $validator->validated();
-            if (isset($input['group']) && $input['group'] !== '') {
-                $this->assertName($backend, $input['group']);
-                if (! AaaInventoryEntry::query()->where('aaa_backend_id', $backendId)
-                    ->where('category', 'radius_group')->where('name', $input['group'])->exists()) {
-                    throw new AaaInventoryException('Grup tidak ada pada snapshot backend.');
-                }
-            } elseif (array_key_exists('group', $input)) {
-                $input['group'] = null;
-            }
-            if (array_key_exists('session_timeout', $input) && $input['session_timeout'] === '') {
-                $input['session_timeout'] = null;
+            $prepared = [];
+            foreach ($rows as $row) {
+                [$name, $input] = $this->prepare($backend, $category, $operation, $entryId, $row);
+                $prepared[] = ['name'=>$name, 'input'=>$input];
             }
             $audit = AaaFreeRadiusPolicy::rules($backend)['manager_audit'];
             $event = 'aaa.freeradius.'.$category.'.'.$operation;
-            $metadata = ['target' => $name, 'operation' => $operation];
+            $metadata = ['targets' => array_column($prepared, 'name'), 'operation' => $operation];
+            if (count($prepared) === 1) {
+                $metadata['target'] = $prepared[0]['name'];
+            }
             // Audit intent locally before the external transaction; no credentials in history.
             app(ActivityLogger::class)->log($event.'.requested', $backend, [], $metadata, 'Perubahan FreeRADIUS diminta.', $actor->id);
             // Snapshot is no longer authoritative once a mutation is attempted.
@@ -151,14 +189,20 @@ class AaaFreeRadiusManager
             $backend->save();
             try {
                 $sql = $this->connect($backend);
-                $sql->transaction(function () use ($sql, $category, $operation, $name, $input, $audit, $actor): void {
-                    if ($category === 'radius_user') {
-                        $sql->changeUser($operation, $name, $input);
-                    } else {
-                        $sql->changeGroup($operation, $name, $input);
-                    }
-                    if ($audit) {
-                        $sql->audit('dokumentasi:'.$actor->id, $category.'.'.$operation, $name);
+                $sql->transaction(function () use ($sql, $category, $operation, $prepared, $audit, $actor): void {
+                    foreach ($prepared as $row) {
+                        $name = $row['name'];
+                        $input = $row['input'];
+                        if ($category === 'radius_user') {
+                            $sql->changeUser($operation, $name, $input);
+                        } elseif ($category === 'radius_membership') {
+                            $sql->assignNewMembership($name, $input['group']);
+                        } else {
+                            $sql->changeGroup($operation, $name, $input);
+                        }
+                        if ($audit) {
+                            $sql->audit('dokumentasi:'.$actor->id, $category.'.'.$operation, $name);
+                        }
                     }
                 }, $audit);
             } catch (AaaInventoryException $e) {

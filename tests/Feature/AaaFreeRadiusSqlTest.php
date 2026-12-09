@@ -102,4 +102,32 @@ class AaaFreeRadiusSqlTest extends TestCase
         $this->reject(fn () => $this->sql->changeGroup('delete', 'complex', []));
         self::assertSame(2, (int) $this->pdo->query('SELECT COUNT(*) FROM radgroupreply')->fetchColumn());
     }
+    public function test_batch_duplicate_rolls_back_preceding_create_and_shared_audit(): void
+    {
+        try {
+            $this->runChange(function (): void {
+                $data = ['new_password'=>'synthetic-only-password','enabled'=>false];
+                $this->sql->changeUser('create','alice',$data);
+                $this->sql->audit('dokumentasi:1','radius_user.create','alice');
+                $this->sql->changeUser('create','alice',$data);
+            },true);
+            self::fail('Duplicate must reject the entire transaction.');
+        } catch (AaaInventoryException) {
+            self::assertSame(0,(int)$this->pdo->query('SELECT COUNT(*) FROM radcheck')->fetchColumn());
+            self::assertSame(0,(int)$this->pdo->query('SELECT COUNT(*) FROM manager_audit')->fetchColumn());
+        }
+    }
+
+    public function test_membership_import_only_adds_a_group_to_unassigned_user(): void
+    {
+        $this->runChange(function (): void {
+            $this->sql->changeGroup('create', 'staff', ['upload'=>10, 'download'=>20]);
+            $this->sql->changeUser('create', 'alice', ['new_password'=>'synthetic-only-password', 'enabled'=>false]);
+            $this->sql->assignNewMembership('alice', 'staff');
+        });
+        self::assertSame(['enabled'=>false,'group'=>'staff'], $this->sql->user('alice'));
+        $this->reject(fn () => $this->sql->assignNewMembership('alice','staff'));
+        self::assertSame(1,(int)$this->pdo->query('SELECT COUNT(*) FROM radusergroup')->fetchColumn());
+    }
+
 }

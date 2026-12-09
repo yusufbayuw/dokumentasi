@@ -139,6 +139,15 @@ final class AaaFreeRadiusSql
         }
     }
 
+    /** Add a membership without replacing an existing assignment or changing account status. */
+    public function assignNewMembership(string $name, string $group): void
+    {
+        if ($this->user($name)['group'] !== null) {
+            $this->fail('User sudah memiliki grup; gunakan Edit jika memang ingin mengganti.');
+        }
+        $this->assign($name, $group);
+    }
+
     public function changeUser(string $operation, string $name, #[\SensitiveParameter] array $data): void
     {
         if ($operation === 'create') {
