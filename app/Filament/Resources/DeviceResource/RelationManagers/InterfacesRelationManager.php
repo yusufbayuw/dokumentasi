@@ -128,6 +128,35 @@ class InterfacesRelationManager extends RelationManager
                     ->boolean(),
             ])
             ->headerActions([
+                ...\App\Support\MenuXlsx::actions(
+                    'device-interfaces', ['id', 'name', 'interface_type', 'snmp_if_index', 'ip_address_id', 'ipAddress.nama', 'mac_address', 'vlan', 'speed_mbps', 'admin_status', 'oper_status', 'is_management', 'description'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                    fn (): bool => ! $this->isReadOnly() && $this->canCreate()
+                        && static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                    ['name','interface_type','snmp_if_index','mac_address','ip_address_id','speed_mbps','vlan','admin_status','description'],
+                    function (array $rows): void {
+                        foreach ($rows as $index => $row) {
+                            $data = \App\Support\MenuXlsx::validate($row, [
+                                'name'=>'required|string|max:255',
+                                'interface_type'=>'required|in:ethernet,fiber,wireless,virtual,loopback,other',
+                                'snmp_if_index'=>'nullable|integer|min:1|max:10000000',
+                                'mac_address'=>['nullable','string','max:32','regex:/^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/'],
+                                'ip_address_id'=>'nullable|integer|exists:ip_addresses,id',
+                                'speed_mbps'=>'nullable|integer|min:1|max:2147483647',
+                                'vlan'=>'nullable|string|max:255','admin_status'=>'required|in:up,down',
+                                'description'=>'nullable|string|max:4096',
+                            ], $index);
+                            $device = $this->getOwnerRecord();
+                            if ($device->interfaces()->where('name',$data['name'])->exists()) {
+                                throw new \App\Support\AaaInventoryException('Nama interface sudah tersedia pada perangkat.');
+                            }
+                            if (! config('network_quality.snmp.enabled', false)) {
+                                $data['snmp_if_index'] = null;
+                            }
+                            $device->interfaces()->create($data + ['is_management'=>false,'oper_status'=>'unknown']);
+                        }
+                    },
+                ),
                 Tables\Actions\CreateAction::make(),
             ])
             ->actions([

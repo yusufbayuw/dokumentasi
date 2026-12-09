@@ -56,8 +56,11 @@ final class AaaWorkbook
 
     public static function template(string $mode, string $category): StreamedResponse
     {
-        $fields = self::fields($mode, $category);
+        return self::templateFields(self::fields($mode, $category), $category);
+    }
 
+    public static function templateFields(array $fields, string $filename): StreamedResponse
+    {
         return response()->streamDownload(function () use ($fields): void {
             $book = new Spreadsheet();
             try {
@@ -67,9 +70,7 @@ final class AaaWorkbook
                     $column = Coordinate::stringFromColumnIndex($index + 1);
                     $sheet->setCellValueExplicit($column.'1', $field, DataType::TYPE_STRING);
                     $sheet->getColumnDimension($column)->setWidth(25);
-                    if (in_array($field, ['name', 'profile', 'group', 'limitation', 'new_password', 'service', 'preset', 'starts_when'], true)) {
-                        $sheet->getStyle($column.'2:'.$column.(self::MAX_ROWS + 1))->getNumberFormat()->setFormatCode(NumberFormat::FORMAT_TEXT);
-                    }
+                    $sheet->getStyle($column.'2:'.$column.(self::MAX_ROWS + 1))->getNumberFormat()->setFormatCode(NumberFormat::FORMAT_TEXT);
                 }
                 $sheet->getStyle('A1:'.Coordinate::stringFromColumnIndex(count($fields)).'1')->getFont()->setBold(true);
                 $sheet->freezePane('A2');
@@ -77,12 +78,17 @@ final class AaaWorkbook
             } finally {
                 $book->disconnectWorksheets();
             }
-        }, 'template-'.$category.'.xlsx', ['Content-Type'=>'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
+        }, 'template-'.$filename.'.xlsx', ['Content-Type'=>'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
     }
 
     public static function read(string $path, string $mode, string $category): array
     {
-        $fields = self::fields($mode, $category);
+        return self::readFields($path, self::fields($mode, $category), $category);
+    }
+
+    /** Same bounded reader for administrative and AAA templates. */
+    public static function readFields(string $path, array $fields, ?string $category = null, int $maxRows = self::MAX_ROWS): array
+    {
         $book = null;
         try {
             // Bound the compressed and expanded document before the XML reader.
@@ -115,8 +121,8 @@ final class AaaWorkbook
             $reader = new Xlsx();
             $reader->setReadDataOnly(true)->setReadEmptyCells(false);
             $info = $reader->listWorksheetInfo($path);
-            if (count($info) !== 1 || $info[0]['totalRows'] > self::MAX_ROWS + 1 || $info[0]['totalColumns'] > count($fields)) {
-                throw new AaaInventoryException('Gunakan satu sheet dari template, maksimal 25 baris data.');
+            if (count($info) !== 1 || $info[0]['totalRows'] > $maxRows + 1 || $info[0]['totalColumns'] > count($fields)) {
+                throw new AaaInventoryException('Gunakan satu sheet dari template, maksimal '.$maxRows.' baris data.');
             }
             $book = $reader->load($path);
             $sheet = $book->getSheet(0);
@@ -138,6 +144,12 @@ final class AaaWorkbook
                     }
                     if ($value === null || $value === '') {
                         $data[$field] = null;
+                    } elseif ($category === null) {
+                        if ((! is_string($value) && ! is_int($value) && ! is_float($value)) || strlen((string) $value) > 4096) {
+                            throw new AaaInventoryException('Baris '.$row.': isi kolom tidak valid.');
+                        }
+                        // Keep literal tokens/passwords; other input is validated by the resource importer.
+                        $data[$field] = is_string($value) ? $value : (string) $value;
                     } elseif (in_array($field, ['name', 'profile', 'group', 'limitation', 'new_password', 'service', 'preset', 'starts_when'], true)) {
                         if (! is_string($value) || strlen($value) > 128) {
                             throw new AaaInventoryException('Baris '.$row.': kolom teks harus berformat teks.');
@@ -152,6 +164,10 @@ final class AaaWorkbook
                     }
                 }
                 if (count(array_filter($data, fn ($value) => $value !== null && $value !== '')) === 0) {
+                    continue;
+                }
+                if ($category === null) {
+                    $rows[] = $data;
                     continue;
                 }
                 $name = $data['name'] ?? null;

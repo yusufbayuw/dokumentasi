@@ -23,6 +23,48 @@ class FingerprintSchedule extends FingerprintBasePage
         $this->form->fill(FingerprintFleetService::settings());
     }
 
+    protected function getHeaderActions(): array
+    {
+        return [
+            \Filament\Actions\ActionGroup::make([
+                \Filament\Actions\Action::make('exportScheduleXlsx')->label('Ekspor / Template XLSX')
+                    ->icon('heroicon-o-arrow-down-tray')->action(function () {
+                        abort_unless(static::canAccess(), 403);
+                        return \App\Support\MenuXlsx::downloadRows('jadwal-fingerprint', ['key','value'],
+                            \App\Support\FingerprintScheduleXlsx::rows(FingerprintFleetService::settings()));
+                    }),
+                \Filament\Actions\Action::make('importScheduleXlsx')->label('Impor XLSX')->icon('heroicon-o-arrow-up-tray')
+                    ->visible(fn () => \App\Support\MenuXlsx::localUploads())
+                    ->modalDescription('Gunakan hasil Ekspor XLSX sebagai template. Impor hanya mengisi formulir ini; periksa seluruh jadwal dan tekan Simpan secara manual. Tidak menjalankan operasi mesin.')
+                    ->form([Forms\Components\FileUpload::make('file')->label('File XLSX')
+                        ->storeFiles(false)->disk('local')->visibility('private')
+                        ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
+                        ->maxSize(1024)->required()->previewable(false)])
+                    ->action(function (array $data): void {
+                        abort_unless(static::canAccess() && \App\Support\MenuXlsx::localUploads(), 403);
+                        $file = $data['file'] ?? null;
+                        try {
+                            if (! $file instanceof \Livewire\Features\SupportFileUploads\TemporaryUploadedFile
+                                || strtolower($file->getClientOriginalExtension()) !== 'xlsx') {
+                                throw new \App\Support\AaaInventoryException('Gunakan file XLSX dari ekspor jadwal.');
+                            }
+                            $rows = \App\Support\AaaWorkbook::readFields($file->getRealPath(), ['key','value'], maxRows:60);
+                            $this->form->fill(\App\Support\FingerprintScheduleXlsx::parse($rows));
+                            Notification::make()->title('Jadwal dimuat ke formulir')->body('Belum disimpan. Periksa lalu tekan Simpan.')->success()->send();
+                        } catch (\App\Support\AaaInventoryException $e) {
+                            Notification::make()->title('Impor ditolak')->body(e($e->getMessage()))->warning()->send();
+                        } catch (Throwable) {
+                            Notification::make()->title('Impor gagal')->danger()->send();
+                        } finally {
+                            if ($file instanceof \Livewire\Features\SupportFileUploads\TemporaryUploadedFile) {
+                                try {$file->delete();} catch (Throwable) {}
+                            }
+                        }
+                    }),
+            ])->label('Excel (XLSX)')->icon('heroicon-o-document-text')->button(),
+        ];
+    }
+
     public function form(Form $form): Form
     {
         $tabs = [];

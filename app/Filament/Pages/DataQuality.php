@@ -73,6 +73,16 @@ class DataQuality extends Page implements HasInfolists
     protected function getHeaderActions(): array
     {
         return [
+            Actions\Action::make('exportQualityXlsx')->label('Ekspor XLSX')->icon('heroicon-o-arrow-down-tray')
+                ->action(function () {
+                    abort_unless(static::canAccess(), 403);
+                    $rows = array_map(fn (array $issue) => [
+                        $issue['severity'], $issue['label'], $issue['count'], $issue['description'],
+                        implode('; ', $issue['examples'] ?? []),
+                    ], array_values(app(CmdbDataQualityService::class)->issues()));
+                    return \App\Support\MenuXlsx::downloadRows('kualitas-data',
+                        ['Prioritas','Pemeriksaan','Jumlah','Penjelasan','Contoh'], $rows);
+                }),
             Actions\Action::make('devices')
                 ->label('Buka Perangkat')
                 ->icon('heroicon-o-computer-desktop')

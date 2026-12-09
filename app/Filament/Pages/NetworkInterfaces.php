@@ -51,6 +51,10 @@ class NetworkInterfaces extends Page implements HasTable
             ->query(NetworkInterfaceSample::query()
                 ->whereIn('id', $latestIds)
                 ->with(['device.ownerUnit', 'deviceInterface', 'device.snmpProfile']))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networkinterfaces', ['device.nama', 'snmp_version', 'interface_name', 'device.ownerUnit.nama', 'status', 'rx_mbps', 'tx_mbps', 'speed_mbps', 'in_errors_delta', 'out_errors_delta', 'checked_at', 'error_code'],
+                fn (): bool => static::canAccess(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('device.nama')
                     ->label('Perangkat')->searchable()->wrap(),

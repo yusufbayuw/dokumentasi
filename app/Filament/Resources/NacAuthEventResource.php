@@ -47,7 +47,11 @@ class NacAuthEventResource extends Resource
 
     public static function table(Table $table): Table
     {
-        return $table->columns([
+        return $table->headerActions(\App\Support\MenuXlsx::actions(
+                'nacauthevent', ['occurred_at', 'network.ssid', 'client.label', 'decision', 'reason', 'vlan_id', 'nas_identifier', 'calling_station_id'],
+                fn (): bool => static::canViewAny(),
+            ))
+            ->columns([
             Tables\Columns\TextColumn::make('occurred_at')->label('Waktu')->dateTime()->sortable(),
             Tables\Columns\TextColumn::make('network.ssid')->label('SSID')->placeholder('-'),
             Tables\Columns\TextColumn::make('client.label')->label('Client')->placeholder('-'),

@@ -111,6 +111,51 @@ class AaaInventoryWorkflowTest extends TestCase
         Livewire::test(AaaFreeRadius::class)->assertForbidden();
     }
 
+    public function test_backend_and_history_menus_have_xlsx_without_importing_logs(): void
+    {
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        config(['livewire.temporary_file_upload.disk'=>'local']);
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $page = Livewire::test(AaaBackendConnections::class);
+        $page->assertTableActionVisible('menuExportXlsx')->assertTableActionVisible('menuImportXlsx')
+            ->callTableAction('menuTemplateXlsx')->assertFileDownloaded('template-aaa-backends.xlsx');
+        $book = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $sheet = $book->getActiveSheet();
+        foreach ([
+            ['name','device_id','mode','endpoint_key','username','new_password'],
+            ['Imported router',null,'mikrotik_local','router','reader-imported','synthetic-backend-only'],
+        ] as $r=>$row) {
+            foreach ($row as $c=>$value) {
+                if ($value !== null) {
+                    $sheet->setCellValueExplicit([$c+1,$r+1],$value,\PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+                }
+            }
+        }
+        $path = tempnam(sys_get_temp_dir(),'aaa-backend-upload-');
+        try {
+            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
+            $book->disconnectWorksheets();
+            $file = \Illuminate\Http\UploadedFile::fake()->createWithContent('fixture.xlsx',file_get_contents($path));
+            $page->mountTableAction('menuImportXlsx')->set('mountedTableActionsData.0.file',[$file])
+                ->callMountedTableAction()->assertHasNoTableActionErrors();
+            $backend = AaaBackend::query()->sole();
+            $this->assertFalse($backend->enabled);
+            $this->assertNull($backend->auto_refresh_by);
+            $this->assertSame('synthetic-backend-only',$backend->password);
+            $this->assertNotSame('synthetic-backend-only',DB::table('aaa_backends')->value('password'));
+            $this->assertSame([],\Illuminate\Support\Facades\Storage::disk('local')->allFiles('livewire-tmp'));
+            $page->callTableAction('menuExportXlsx')->assertFileDownloaded('aaa-backends.xlsx');
+        } finally {
+            unlink($path);
+        }
+        foreach ([\App\Filament\Pages\AaaRefreshHistory::class=>'aaarefreshhistory.xlsx',
+            \App\Filament\Pages\AaaLocalChangeHistory::class=>'aaalocalchangehistory.xlsx'] as $class=>$filename) {
+            Livewire::test($class)->assertTableActionVisible('menuExportXlsx')->assertTableActionDoesNotExist('menuImportXlsx')
+                ->callTableAction('menuExportXlsx')->assertFileDownloaded($filename);
+        }
+    }
+
     public function test_xlsx_actions_all_modes_and_read_only_access(): void
     {
         $local = $this->localBackend();

@@ -32,6 +32,10 @@ class NetworkSnmpSnapshotHistory extends Page implements HasTable
     {
         return $table
             ->query(NetworkSnmpSnapshot::query()->with('device'))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networksnmpsnapshothistory', ['device.nama', 'snmp_version', 'started_at', 'finished_at', 'status', 'oid_count', 'limited_values', 'error_code'],
+                fn (): bool => static::canAccess(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('device.nama')
                     ->label('Perangkat')->searchable(),

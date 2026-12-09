@@ -22,6 +22,10 @@ class AaaRefreshHistory extends AaaBasePage implements HasTable
     {
         abort_unless(static::canAccess(), 403);
         return $table->query(AaaInventoryRun::query()->with(['backend:id,name','actor:id,name']))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'aaarefreshhistory', ['id', 'backend.name', 'source', 'actor.name', 'status', 'records', 'message', 'created_at', 'updated_at'],
+                fn (): bool => static::canAccess(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('id')->label('Run')->sortable(),
                 Tables\Columns\TextColumn::make('backend.name')->label('Backend')->searchable(),

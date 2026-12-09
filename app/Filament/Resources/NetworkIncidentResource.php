@@ -34,6 +34,10 @@ class NetworkIncidentResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networkincident', ['target_name', 'kind', 'severity', 'status', 'started_at', 'last_seen_at', 'device.ownerUnit.nama'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('target_name')
                     ->label('Target')->searchable()->wrap()

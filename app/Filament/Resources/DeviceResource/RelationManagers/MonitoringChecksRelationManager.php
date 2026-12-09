@@ -47,7 +47,10 @@ class MonitoringChecksRelationManager extends RelationManager
             ])
             ->defaultSort('checked_at', 'desc')
             ->paginated([10, 25, 50])
-            ->headerActions([])
+            ->headerActions([...\App\Support\MenuXlsx::actions(
+                    'device-monitoringchecks', ['checked_at', 'status', 'ip_address', 'latency_ms', 'check_type', 'message'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                )])
             ->actions([])
             ->bulkActions([]);
     }

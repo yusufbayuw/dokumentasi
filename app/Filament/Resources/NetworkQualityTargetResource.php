@@ -110,6 +110,13 @@ class NetworkQualityTargetResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networkqualitytarget', ['id', 'name', 'probe_type', 'address', 'port', 'expected_status', 'interval_minutes', 'samples', 'timeout_seconds', 'enabled'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Nama')->searchable(),
                 Tables\Columns\TextColumn::make('probe_type')->label('Metode')->badge(),

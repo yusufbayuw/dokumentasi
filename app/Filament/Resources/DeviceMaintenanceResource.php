@@ -95,6 +95,13 @@ class DeviceMaintenanceResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'devicemaintenance', ['id', 'device_id', 'device.nama', 'maintenance_type', 'status', 'performed_at', 'next_due_at', 'performed_by', 'vendor', 'cost', 'description', 'result'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('device.nama')
                     ->label('Perangkat')

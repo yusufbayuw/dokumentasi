@@ -18,6 +18,10 @@ class LantaisRelationManager extends RelationManager
     {
         return $table
             ->recordTitleAttribute('nama')
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                    'gedung-lantais', ['id', 'nama', 'keterangan', 'ruangan_count'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                ))
             ->columns([
                 Tables\Columns\TextColumn::make('nama')
                     ->label('Lantai')

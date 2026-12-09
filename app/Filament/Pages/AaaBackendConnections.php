@@ -84,6 +84,23 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
         return $table->query(AaaBackend::query()->with(['device','localWriter:aaa_backend_id,username,enabled','autoRefreshActor:id,name,is_active','autoRefreshActor.roles'])->select([
                 'id','device_id','name','mode','endpoint_key','username','enabled','auto_refresh_by','last_status','last_success_at','created_at','updated_at',
             ]))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'aaa-backends', ['id','name','device_id','device.nama','mode','endpoint_key','enabled','last_status','last_success_at'],
+                fn (): bool => static::canAccess(),
+                fn (): bool => static::canAccess(),
+                ['name','device_id','mode','endpoint_key','username','new_password'],
+                function (array $rows): void {
+                    foreach ($rows as $index => $row) {
+                        $data = \App\Support\MenuXlsx::validate($row, [
+                            'name'=>'required|string|max:120','device_id'=>'nullable|integer|exists:devices,id',
+                            'mode'=>'required|in:'.implode(',', array_keys(AaaBackend::MODES)),
+                            'endpoint_key'=>'required|string|max:80','username'=>'required|string|max:191',
+                            'new_password'=>'required|string|max:1024',
+                        ],$index);
+                        app(AaaInventoryService::class)->save(auth()->user(), $data + ['enabled'=>false,'auto_refresh'=>false]);
+                    }
+                },
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Backend')->searchable()->sortable(),
                 Tables\Columns\TextColumn::make('mode')->label('Mode')->badge()->formatStateUsing(fn ($state)=>AaaBackend::MODES[$state] ?? $state),

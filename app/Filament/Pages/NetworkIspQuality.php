@@ -40,6 +40,10 @@ class NetworkIspQuality extends Page implements HasTable
             ->query(NetworkQualitySnapshot::query()
                 ->whereNotNull('probe_location_id')
                 ->with('probeLocation.unit'))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networkispquality', ['isp_name', 'probeLocation.name', 'probeLocation.unit.nama', 'target_name', 'probe_type', 'quality', 'latency_ms', 'packet_loss_pct', 'checked_at'],
+                fn (): bool => static::canAccess(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('isp_name')->label('ISP')->badge()->sortable(),
                 Tables\Columns\TextColumn::make('probeLocation.name')

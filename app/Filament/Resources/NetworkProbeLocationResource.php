@@ -81,6 +81,13 @@ class NetworkProbeLocationResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networkprobelocation', ['id', 'name', 'unit_id', 'unit.nama', 'isp_name', 'region', 'description', 'enabled', 'last_seen_at'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Lokasi')->searchable(),
                 Tables\Columns\TextColumn::make('unit.nama')->label('Unit')->placeholder('-'),

@@ -51,7 +51,14 @@ class NacClientResource extends Resource
 
     public static function table(Table $table): Table
     {
-        return $table->columns([
+        return $table->headerActions(\App\Support\MenuXlsx::actions(
+                'nacclient', ['id', 'label', 'user_id', 'user.name', 'cmdb_device_id', 'cmdbDevice.nama', 'status', 'platform'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
+            ->columns([
             Tables\Columns\TextColumn::make('label')->searchable(),
             Tables\Columns\TextColumn::make('user.name')->label('Pemilik')->searchable(),
             Tables\Columns\TextColumn::make('cmdbDevice.nama')->label('CMDB')->placeholder('-'),

@@ -141,6 +141,10 @@ class SnmpProfilesRelationManager extends RelationManager
                 Tables\Columns\TextColumn::make('updated_at')->label('Diperbarui')->dateTime('d/m/Y H:i'),
             ])
             ->headerActions([
+                ...\App\Support\MenuXlsx::actions(
+                    'device-snmpprofiles', ['version', 'auth_protocol', 'enabled', 'last_sample_count', 'last_polled_at', 'updated_at'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                ),
                 Tables\Actions\CreateAction::make()
                     ->label('Atur SNMP')
                     ->visible(fn (): bool => (auth()->user()?->can('update_device') ?? false)
