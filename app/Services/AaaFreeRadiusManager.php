@@ -145,8 +145,8 @@ class AaaFreeRadiusManager
     public function importCreates(User $actor, int $backendId, string $category, #[\SensitiveParameter] array $rows): bool
     {
         abort_unless(AaaAccess::allowed($actor), 403);
-        if (! in_array($category, ['radius_user', 'radius_group', 'radius_membership'], true) || $rows === [] || count($rows) > 25) {
-            throw new AaaInventoryException('Impor FreeRADIUS memerlukan 1–25 baris dengan jenis yang didukung.');
+        if (! in_array($category, ['radius_user', 'radius_group', 'radius_membership'], true) || $rows === [] || count($rows) > \App\Support\AaaWorkbook::maxRows()) {
+            throw new AaaInventoryException('Impor FreeRADIUS memerlukan 1–'.\App\Support\AaaWorkbook::maxRows().' baris dengan jenis yang didukung.');
         }
         if ($category === 'radius_user') {
             $rows = array_map(fn (array $row) => array_replace($row, ['enabled'=>false]), $rows);

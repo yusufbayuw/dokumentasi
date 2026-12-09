@@ -39,7 +39,7 @@ class EditDevice extends EditRecord
                                 'no_response' => 'Tidak ada respons', 'rejected' => 'Respons tidak kompatibel',
                                 'local_error' => 'Kesalahan lokal', default => 'Belum diperiksa',
                             };
-                            return $label.($snapshot?->protocol_checked_at ? ' — '.$snapshot->protocol_checked_at->timezone('Asia/Jakarta')->format('d/m/Y H:i').' WIB' : '');
+                            return $label.($snapshot?->protocol_checked_at ? ' — '.$snapshot->protocol_checked_at->timezone(config('app.timezone'))->format('d/m/Y H:i T') : '');
                         }),
                     Forms\Components\TextInput::make('port')->label('UDP Port')->integer()->required()->minValue(1)->maxValue(65535)->default(4370),
                     Forms\Components\Placeholder::make('key_status')->label('COMM Key tersimpan')

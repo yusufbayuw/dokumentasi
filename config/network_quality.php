@@ -1,5 +1,19 @@
 <?php
 
+$number = static function (string $key, float $default, float $min, float $max): float {
+    $value = filter_var(env($key, $default), FILTER_VALIDATE_FLOAT);
+    return $value === false ? $default : max($min, min($max, $value));
+};
+$ports = static function (string $key, string $default): array {
+    $values = array_map(fn ($value) => filter_var(trim($value), FILTER_VALIDATE_INT,
+        ['options'=>['min_range'=>1, 'max_range'=>65535]]),
+        explode(',', (string) env($key, $default)));
+    return array_values(array_unique(array_filter($values, fn ($value) => $value !== false)));
+};
+$loss = $number('NETWORK_QUALITY_LOSS_DEGRADED_PCT', 1, 0.1, 100);
+$latency = $number('NETWORK_QUALITY_LATENCY_DEGRADED_MS', 150, 1, 10000);
+$variation = $number('NETWORK_QUALITY_VARIATION_DEGRADED_MS', 50, 1, 10000);
+
 return [
     // Opt-in: no probes or UI are activated by a code deployment alone.
     'enabled' => (bool) env('NETWORK_QUALITY_ENABLED', false),
@@ -52,12 +66,12 @@ return [
         ))),
     ],
     'quality' => [
-        'loss_degraded_pct' => 1.0,
-        'loss_bad_pct' => 5.0,
-        'latency_degraded_ms' => 150.0,
-        'latency_bad_ms' => 350.0,
-        'variation_degraded_ms' => 50.0,
-        'variation_bad_ms' => 100.0,
+        'loss_degraded_pct' => $loss,
+        'loss_bad_pct' => max($loss, $number('NETWORK_QUALITY_LOSS_BAD_PCT', 5, 0.1, 100)),
+        'latency_degraded_ms' => $latency,
+        'latency_bad_ms' => max($latency, $number('NETWORK_QUALITY_LATENCY_BAD_MS', 350, 1, 10000)),
+        'variation_degraded_ms' => $variation,
+        'variation_bad_ms' => max($variation, $number('NETWORK_QUALITY_VARIATION_BAD_MS', 100, 1, 10000)),
     ],
     // Restrict active probes to trusted destinations, configurable by ICT.
     'allowed_cidrs' => array_values(array_filter(array_map(
@@ -68,6 +82,6 @@ return [
         'trim',
         explode(',', (string) env('NETWORK_QUALITY_ALLOWED_DOMAINS', ''))
     ))),
-    'allowed_tcp_ports' => [53, 80, 443, 8080, 8443],
-    'allowed_https_ports' => [443, 8443],
+    'allowed_tcp_ports' => $ports('NETWORK_QUALITY_ALLOWED_TCP_PORTS', '53,80,443,8080,8443'),
+    'allowed_https_ports' => $ports('NETWORK_QUALITY_ALLOWED_HTTPS_PORTS', '443,8443'),
 ];

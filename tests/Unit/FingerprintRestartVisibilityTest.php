@@ -6,7 +6,7 @@ use App\Models\Device;
 use App\Models\TypeDevice;
 use App\Models\User;
 use App\Support\FingerprintDevice;
-use PHPUnit\Framework\TestCase;
+use Tests\TestCase;
 
 class FingerprintRestartVisibilityTest extends TestCase
 {

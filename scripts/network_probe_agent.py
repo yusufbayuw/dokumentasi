@@ -23,8 +23,15 @@ import urllib.parse
 import urllib.request
 import uuid
 
-ALLOWED_TCP_PORTS = {53, 80, 443, 8080, 8443}
-ALLOWED_HTTPS_PORTS = {443, 8443}
+DEFAULT_TCP_PORTS = (53, 80, 443, 8080, 8443)
+DEFAULT_HTTPS_PORTS = (443, 8443)
+
+
+def allowed_ports(config: dict, key: str, defaults: tuple[int, ...]) -> set[int]:
+    values = config.get(key, defaults)
+    if not isinstance(values, (list, tuple)):
+        return set()
+    return {value for value in values if type(value) is int and 1 <= value <= 65535}
 
 
 def approved_target(target: dict, config: dict) -> bool:
@@ -43,7 +50,7 @@ def approved_target(target: dict, config: dict) -> bool:
             return False
         if kind == "icmp":
             return port is None
-        return type(port) is int and port in ALLOWED_TCP_PORTS
+        return type(port) is int and port in allowed_ports(config, "allowed_tcp_ports", DEFAULT_TCP_PORTS)
 
     if kind == "dns":
         return address.lower().rstrip(".") in domains and port is None
@@ -57,7 +64,9 @@ def approved_target(target: dict, config: dict) -> bool:
                 and parsed.hostname.lower().rstrip(".") in domains
                 and parsed.username is None
                 and parsed.password is None
-                and parsed.port in (None, *ALLOWED_HTTPS_PORTS)
+                and (parsed.port if parsed.port is not None else 443) in allowed_ports(
+                    config, "allowed_https_ports", DEFAULT_HTTPS_PORTS
+                )
             )
         except ValueError:
             return False

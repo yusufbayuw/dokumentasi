@@ -77,7 +77,7 @@ final class AaaLocalChangeService
     public static function fresh(AaaBackend $backend): bool
     {
         return $backend->enabled && $backend->last_status==='success'
-            && $backend->last_success_at?->gte(now()->subHour());
+            && $backend->last_success_at?->gte(now()->subMinutes((int) config('aaa.snapshot_max_age_minutes')));
     }
 
     private function writer(AaaBackend $backend): AaaLocalWriter
@@ -101,8 +101,8 @@ final class AaaLocalChangeService
     /** Create-only XLSX import. Every row is prepared using the same write policy. */
     public function importCreates(User $actor, int $backendId, string $category, #[\SensitiveParameter] array $rows): array
     {
-        if ($rows === [] || count($rows) > 25) {
-            throw new AaaInventoryException('Impor memerlukan 1–25 baris.');
+        if ($rows === [] || count($rows) > \App\Support\AaaWorkbook::maxRows()) {
+            throw new AaaInventoryException('Impor memerlukan 1–'.\App\Support\AaaWorkbook::maxRows().' baris.');
         }
         [$targetCategory, $operation] = match ($category) {
             'um_assignment' => ['um_user', 'assign_profile'],
@@ -247,7 +247,7 @@ final class AaaLocalChangeService
                     $change->forceFill([
                         'aaa_backend_id'=>$backendId,'requested_by'=>$actor->id,'backend_revision'=>$backend->revision,
                         'writer_revision'=>$writer->revision,'policy_digest'=>$digest,'category'=>$category,'operation'=>$operation,
-                        'target_name'=>$name,'payload'=>$payload,'secret'=>$secret,'status'=>'queued','expires_at'=>now()->addMinutes(10),
+                        'target_name'=>$name,'payload'=>$payload,'secret'=>$secret,'status'=>'queued','expires_at'=>now()->addMinutes((int) config('aaa.provisioning_expiry_minutes')),
                     ])->save();
                     $ids[] = (int) $change->id;
                     app(ActivityLogger::class)->log('aaa.local_change_requested',$backend,[],[
@@ -280,7 +280,7 @@ final class AaaLocalChangeService
         // Only a proven, immediately preceding operation from this same batch can
         // continue after its own snapshot invalidation. Every row rechecks the router.
         if (! $backend->enabled || $backend->last_status !== 'needs_refresh'
-            || ! $backend->last_success_at?->gte(now()->subHour())
+            || ! $backend->last_success_at?->gte(now()->subMinutes((int) config('aaa.snapshot_max_age_minutes')))
             || ! in_array($change->operation, ['create','assign_profile','attach_limitation'], true)
             || ! isset($change->payload['_batch'], $change->payload['_previous'])) {
             return false;

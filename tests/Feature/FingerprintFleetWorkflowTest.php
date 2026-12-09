@@ -72,6 +72,24 @@ class FingerprintFleetWorkflowTest extends TestCase
         return DB::table('fingerprint_fleet_items')->find($id);
     }
 
+    public function test_explicit_configured_type_codes_control_fleet_and_single_device_consistently(): void
+    {
+        Schema::table('type_devices', function (Blueprint $table): void {
+            $table->string('kode')->nullable();
+        });
+        DB::table('type_devices')->where('id',1)->update(['kode'=>'old-fingerprint']);
+        DB::table('type_devices')->insert(['id'=>2,'nama'=>'Mesin Presensi','kode'=>'FP-QA']);
+        DB::table('devices')->insert(['id'=>2,'nama'=>'New device type','type_device_id'=>2]);
+        $this->assertSame([1], FingerprintFleetService::devices()->pluck('id')->all());
+        config(['cmdb.fingerprint.type_codes'=>['fp-qa']]);
+        $this->assertSame([2], FingerprintFleetService::devices()->pluck('id')->all());
+        $this->assertFalse(\App\Support\FingerprintDevice::isSupported(Device::findOrFail(1)));
+        $this->assertTrue(\App\Support\FingerprintDevice::isSupported(Device::findOrFail(2)));
+        config(['cmdb.fingerprint.type_codes'=>[], 'cmdb.fingerprint.legacy_type_tokens'=>['%']]);
+        $this->assertSame([], FingerprintFleetService::devices()->pluck('id')->all());
+        $this->assertFalse(\App\Support\FingerprintDevice::isSupported(Device::findOrFail(2)));
+    }
+
     public function test_post_reboot_waits_for_protocol_then_verifies_clock_and_rejects_replays(): void
     {
         $item = $this->startRun();

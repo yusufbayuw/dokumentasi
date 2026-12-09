@@ -35,12 +35,12 @@ class AdminPanelProvider extends PanelProvider
             ->login(Login::class)
             ->darkMode(true)
             ->databaseNotifications()
-            ->brandName('Dokumentasi ICT YTB')
-            ->brandLogo(asset('images/brand.png'))
+            ->brandName(config('app.name'))
+            ->brandLogo(asset(config('app.brand_logo')))
             ->brandLogoHeight('4rem')
             ->topNavigation()
             ->profile()
-            ->favicon(asset('images/favicon.png'))
+            ->favicon(asset(config('app.favicon')))
             ->sidebarCollapsibleOnDesktop()
             ->colors([
                 'danger' => Color::Red,

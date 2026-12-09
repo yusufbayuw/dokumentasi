@@ -39,7 +39,7 @@ class FingerprintSchedule extends FingerprintBasePage
                     ->form([Forms\Components\FileUpload::make('file')->label('File XLSX')
                         ->storeFiles(false)->disk('local')->visibility('private')
                         ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
-                        ->maxSize(1024)->required()->previewable(false)])
+                        ->maxSize(\App\Support\AaaWorkbook::maxKib())->required()->previewable(false)])
                     ->action(function (array $data): void {
                         abort_unless(static::canAccess() && \App\Support\MenuXlsx::localUploads(), 403);
                         $file = $data['file'] ?? null;
@@ -48,7 +48,7 @@ class FingerprintSchedule extends FingerprintBasePage
                                 || strtolower($file->getClientOriginalExtension()) !== 'xlsx') {
                                 throw new \App\Support\AaaInventoryException('Gunakan file XLSX dari ekspor jadwal.');
                             }
-                            $rows = \App\Support\AaaWorkbook::readFields($file->getRealPath(), ['key','value'], maxRows:60);
+                            $rows = \App\Support\AaaWorkbook::readFields($file->getRealPath(), ['key','value'], maxRows:count(\App\Support\FingerprintScheduleXlsx::rows(FingerprintFleetService::defaults())));
                             $this->form->fill(\App\Support\FingerprintScheduleXlsx::parse($rows));
                             Notification::make()->title('Jadwal dimuat ke formulir')->body('Belum disimpan. Periksa lalu tekan Simpan.')->success()->send();
                         } catch (\App\Support\AaaInventoryException $e) {
@@ -72,13 +72,13 @@ class FingerprintSchedule extends FingerprintBasePage
             $prefix = 'schedules.'.$operation.'.';
             $options = ['daily' => 'Harian pada jam yang dipilih'];
             if ($operation !== 'reboot') {
-                $options['interval'] = 'Interval (kelipatan waktu WIB)';
+                $options['interval'] = 'Interval (kelipatan waktu '.config('app.timezone').')';
             }
             $tabs[] = Forms\Components\Tabs\Tab::make($label)->schema([
                 Forms\Components\Toggle::make($prefix.'enabled')->label($operation === 'clock' ? 'Aktifkan Sync Time otomatis' : 'Aktifkan jadwal')->live()
                     ->helperText($operation === 'clock' ? 'Cek dan koreksi jam hanya jika selisih melebihi toleransi. Disarankan interval 15 menit, setiap hari.' : null),
                 Forms\Components\Select::make($prefix.'frequency')->label('Frekuensi')->options($options)->required()->live(),
-                Forms\Components\TextInput::make($prefix.'time')->label('Jam pelaksanaan (HH:MM WIB)')
+                Forms\Components\TextInput::make($prefix.'time')->label('Jam pelaksanaan (HH:MM, '.config('app.timezone').')')
                     ->regex('/^(?:[01]\d|2[0-3]):[0-5]\d$/D')->required()
                     ->visible(fn (Forms\Get $get) => $get($prefix.'frequency') !== 'interval'),
                 Forms\Components\Select::make($prefix.'interval')->label('Interval (menit)')
@@ -89,16 +89,16 @@ class FingerprintSchedule extends FingerprintBasePage
                     ->columns(4)->columnSpanFull()->required(),
                 Forms\Components\Select::make($prefix.'exclude')->label('Pengecualian perangkat')
                     ->multiple()->searchable()->preload()->options(fn () => FingerprintFleetService::devices()->orderBy('nama')->pluck('nama', 'id'))
-                    ->helperText($operation === 'reboot' ? 'Reboot hanya untuk perangkat dengan Auto Reboot (opt-in). Jika jadwal kustom tidak aktif, jadwal legacy 03:00 tetap berlaku.' : 'Semua fingerprint selain perangkat yang dipilih.')->columnSpanFull(),
+                    ->helperText($operation === 'reboot' ? 'Reboot hanya untuk perangkat dengan Auto Reboot (opt-in). Jika jadwal kustom tidak aktif, jadwal legacy '.config('cmdb.fingerprint.legacy_reboot_time').' tetap berlaku.' : 'Semua fingerprint selain perangkat yang dipilih.')->columnSpanFull(),
             ])->columns(2);
         }
 
         return $form->statePath('data')->schema([
-            Forms\Components\Section::make('Otomasi global')->description('Waktu menggunakan Asia/Jakarta. Master OFF menonaktifkan jadwal baru, bukan reboot opt-in legacy pukul 03:00.')->schema([
+            Forms\Components\Section::make('Otomasi global')->description('Waktu menggunakan '.config('app.timezone').'. Master OFF menonaktifkan jadwal baru, bukan reboot opt-in legacy pukul '.config('cmdb.fingerprint.legacy_reboot_time').'.')->schema([
                 Forms\Components\Toggle::make('enabled')->label('Aktifkan otomasi baru'),
                 Forms\Components\Toggle::make('notify')->label('Database notification jika gagal'),
             ])->columns(2),
-            Forms\Components\Section::make('Sync Time — referensi dan toleransi')->description('Server aplikasi menjadi referensi WIB; penulisan waktu ditolak jika worker tidak dapat memastikan jam OS tersinkronisasi. Check Time Drift tetap merupakan perbandingan baca-saja.')->schema([
+            Forms\Components\Section::make('Sync Time — referensi dan toleransi')->description('Server aplikasi menjadi referensi waktu '.config('app.timezone').'; penulisan waktu ditolak jika worker tidak dapat memastikan jam OS tersinkronisasi. Check Time Drift tetap merupakan perbandingan baca-saja.')->schema([
                 Forms\Components\Placeholder::make('server_clock_status')->label('Status jam OS (server web)')
                     ->content(fn (): string => app(ServerClockHealth::class)->status()['message'])
                     ->helperText('Worker memeriksa status OS-nya sendiri sebelum koreksi. Ini indikator sinkronisasi OS, bukan jaminan akurasi absolut.'),

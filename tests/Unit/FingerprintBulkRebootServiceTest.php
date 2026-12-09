@@ -7,7 +7,7 @@ use App\Models\IpAddress;
 use App\Models\TypeDevice;
 use App\Models\User;
 use App\Services\FingerprintBulkRebootService;
-use PHPUnit\Framework\TestCase;
+use Tests\TestCase;
 
 class FingerprintBulkRebootServiceTest extends TestCase
 {

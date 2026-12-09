@@ -27,7 +27,7 @@ class Kernel extends ConsoleKernel
                 ->delete();
         })
             ->name('prune-nac-auth-history')
-            ->dailyAt('02:40')
+            ->dailyAt(config('cmdb.maintenance.prune_nac_at'))
             ->withoutOverlapping(30);
 
         // Local cleanup only, including after provisioning is disabled.
@@ -107,7 +107,7 @@ class Kernel extends ConsoleKernel
             }
         })
             ->name('prune-network-quality')
-            ->dailyAt('02:35')
+            ->dailyAt(config('cmdb.maintenance.prune_network_at'))
             ->withoutOverlapping(30)
             ->when(fn (): bool => (bool) config('network_quality.enabled', false));
 
@@ -126,7 +126,7 @@ class Kernel extends ConsoleKernel
                 ->delete();
         })
             ->name('prune-monitoring-history')
-            ->dailyAt('02:30')
+            ->dailyAt(config('cmdb.maintenance.prune_monitoring_at'))
             ->withoutOverlapping(30);
     }
 

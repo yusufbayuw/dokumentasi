@@ -23,5 +23,16 @@
       "port": null,
       "expected_status": 200
     }
+  ],
+  "allowed_tcp_ports": [
+    53,
+    80,
+    443,
+    8080,
+    8443
+  ],
+  "allowed_https_ports": [
+    443,
+    8443
   ]
 }

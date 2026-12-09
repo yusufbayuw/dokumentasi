@@ -48,16 +48,18 @@ class SinglePingIpAddress implements ShouldQueue
         }
 
         try {
+            $count = (int) config('cmdb.monitoring.ping_count');
+            $timeout = (int) config('cmdb.monitoring.ping_timeout_seconds');
             $process = new Process([
                 'ping',
                 '-c',
-                '1',
+                (string) $count,
                 '-W',
-                '2',
+                (string) $timeout,
                 $this->ipAddress,
             ]);
 
-            $process->setTimeout(5);
+            $process->setTimeout(max(5, $count * $timeout + 1));
             $process->run();
 
             $successful = $process->isSuccessful();

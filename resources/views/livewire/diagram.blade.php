@@ -160,6 +160,7 @@
 
     <script>
         window.networkTopologyData = {
+            title: {{ Illuminate\Support\Js::from(config('app.diagram_label')) }},
             nodes: {{ Illuminate\Support\Js::from($nodes) }},
             edges: {{ Illuminate\Support\Js::from($edges) }},
         };

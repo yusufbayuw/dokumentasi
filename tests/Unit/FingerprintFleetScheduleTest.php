@@ -4,7 +4,7 @@ namespace Tests\Unit;
 
 use App\Services\FingerprintFleetService;
 use Carbon\CarbonImmutable;
-use PHPUnit\Framework\TestCase;
+use Tests\TestCase;
 
 class FingerprintFleetScheduleTest extends TestCase
 {

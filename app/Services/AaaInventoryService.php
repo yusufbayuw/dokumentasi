@@ -17,7 +17,10 @@ use Illuminate\Support\Facades\Validator;
 
 final class AaaInventoryService
 {
-    public const AUTO_REFRESH_MINUTES = 30;
+    public static function autoRefreshMinutes(): int
+    {
+        return (int) config('aaa.auto_refresh_minutes');
+    }
 
     public static function lockKey(int $id): string
     {
@@ -108,7 +111,7 @@ final class AaaInventoryService
             return 0;
         }
 
-        $cutoff = now()->subMinutes(self::AUTO_REFRESH_MINUTES);
+        $cutoff = now()->subMinutes(self::autoRefreshMinutes());
         $due = AaaBackend::query()->select(['id', 'auto_refresh_by'])
             ->where('enabled', true)->whereNotNull('auto_refresh_by')
             ->whereNotExists(function ($query) use ($cutoff): void {
@@ -127,7 +130,7 @@ final class AaaInventoryService
 
             try {
                 $this->enqueue($actor, $backend->id, true);
-                if (++$dispatched >= 10) {
+                if (++$dispatched >= (int) config('aaa.refresh_max_per_cycle')) {
                     break;
                 }
             } catch (AaaInventoryException $e) {
@@ -175,7 +178,7 @@ final class AaaInventoryService
                     throw new AaaInventoryException('Refresh inventaris masih aktif.');
                 }
                 if ($scheduled && (clone $runs)->where('backend_revision', $backend->revision)
-                    ->where('created_at', '>', now()->subMinutes(self::AUTO_REFRESH_MINUTES))->exists()) {
+                    ->where('created_at', '>', now()->subMinutes(self::autoRefreshMinutes()))->exists()) {
                     throw new AaaInventoryException('Refresh otomatis belum jatuh tempo.');
                 }
                 $run = DB::table('aaa_inventory_runs')->insertGetId([

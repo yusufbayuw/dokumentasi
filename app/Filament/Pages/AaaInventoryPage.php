@@ -59,7 +59,7 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
                 }),
             Action::make('importXlsx')->label('Impor XLSX')->icon('heroicon-o-arrow-up-tray')
                 ->visible(fn () => self::importBackends() !== [])
-                ->modalDescription('Pilih jenis data dan gunakan template XLSX. Maksimal 25 baris per file, hanya data atau penugasan baru. User baru nonaktif. Grup/profil rujukan harus sudah tersedia dan diizinkan. Simpan file berpassword secara aman.')
+                ->modalDescription('Pilih jenis data dan gunakan template XLSX. Maksimal '.\App\Support\AaaWorkbook::limitsLabel().' per file, hanya data atau penugasan baru. User baru nonaktif. Grup/profil rujukan harus sudah tersedia dan diizinkan. Simpan file berpassword secara aman.')
                 ->form([
                     Select::make('backend_id')->label('Backend')->options(fn () => self::importBackends())
                         ->default(fn () => count($options = self::importBackends()) === 1 ? array_key_first($options) : null)
@@ -67,7 +67,7 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
                     Select::make('category')->label('Jenis data')->options($categories)->required(),
                     FileUpload::make('file')->label('File XLSX')->storeFiles(false)->disk('local')->visibility('private')
                         ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
-                        ->maxSize(1024)->required()->previewable(false),
+                        ->maxSize(\App\Support\AaaWorkbook::maxKib())->required()->previewable(false),
                 ])
                 ->action(function (array $data): void {
                     abort_unless(static::canAccess(), 403);
@@ -149,7 +149,7 @@ abstract class AaaInventoryPage extends AaaBasePage implements HasTable
                 Tables\Columns\TextColumn::make('freshness')->label('Kualitas snapshot')->badge()
                     ->state(fn (AaaInventoryEntry $record)=>$record->backend?->enabled
                         && $record->backend?->last_status === 'success'
-                        && $record->backend?->last_success_at?->gte(now()->subHour()) ? 'Terbaru' : 'Perlu refresh')
+                        && $record->backend?->last_success_at?->gte(now()->subMinutes((int) config('aaa.snapshot_max_age_minutes'))) ? 'Terbaru' : 'Perlu refresh')
                     ->color(fn ($state)=>$state === 'Terbaru' ? 'success' : 'warning'),
             ])->filters([
                 Tables\Filters\SelectFilter::make('category')->label('Jenis')->options(array_intersect_key(AaaInventoryEntry::CATEGORIES, array_flip($categories))),

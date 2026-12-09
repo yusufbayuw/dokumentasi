@@ -460,6 +460,44 @@ class AaaInventoryWorkflowTest extends TestCase
         ], $backend->id);
     }
 
+    public function test_configured_aaa_age_refresh_and_provisioning_limits_are_enforced(): void
+    {
+        config(['aaa.snapshot_max_age_minutes'=>10, 'aaa.auto_refresh_minutes'=>5,
+            'aaa.provisioning_expiry_minutes'=>3, 'cmdb.xlsx.max_rows'=>1,
+            'aaa.inventory_max_rows'=>100, 'aaa.inventory_max_bytes'=>1024*1024]);
+        $this->travelTo(now()->setDate(2026,12,8)->setTime(12,0));
+        $backend = $this->setAutoRefresh($this->localBackend(), true, true);
+        $service = app(AaaInventoryService::class);
+        $this->assertSame(1, $service->schedule());
+        $run = DB::table('aaa_inventory_runs')->sole();
+        $this->assertTrue($service->execute($run->id,$this->reader([])));
+        $backend->refresh();
+        $this->assertTrue(AaaLocalChangeService::fresh($backend));
+        $this->travel(4)->minutes();
+        $this->assertSame(0,$service->schedule());
+        $this->travel(1)->minutes();
+        $this->assertSame(1,$service->schedule());
+        $this->assertSame(100,AaaInventoryReader::maxRows());
+        $this->assertSame(1024*1024,AaaInventoryReader::maxBytes());
+        $second = DB::table('aaa_inventory_runs')->orderByDesc('id')->first();
+        $this->assertTrue($service->execute($second->id,$this->reader([])));
+        $backend->refresh();
+        $row = ['name'=>'ytb-aaa-one','profile'=>'staff','new_password'=>'synthetic-password-one'];
+        try {
+            app(AaaLocalChangeService::class)->importCreates($this->admin,$backend->id,'hotspot_user',[$row,array_replace($row,['name'=>'ytb-aaa-two'])]);
+            $this->fail('Configured import limit must be enforced in the service.');
+        } catch (AaaInventoryException $e) {
+            $this->assertStringContainsString('1–1 baris',$e->getMessage());
+            $this->assertSame(0,AaaLocalChange::count());
+        }
+        $id = app(AaaLocalChangeService::class)->importCreates($this->admin,$backend->id,'hotspot_user',[$row])[0];
+        $this->assertEquals(now()->addMinutes(3),AaaLocalChange::findOrFail($id)->expires_at);
+        $this->travel(11)->minutes();
+        $this->assertFalse(AaaLocalChangeService::fresh($backend));
+        AaaLocalChangeService::expire();
+        $this->assertNull(AaaLocalChange::findOrFail($id)->secret);
+    }
+
     public function test_scheduled_read_only_refresh_is_opt_in_and_reuses_manual_queue(): void
     {
         $this->travelTo(now()->setDate(2026, 12, 8)->setTime(12, 0));
@@ -657,8 +695,8 @@ class AaaInventoryWorkflowTest extends TestCase
             Http::response([['.id'=>'*P', 'user'=>'wrong-field']], 200),
             Http::response([['.id'=>'invalid', 'name'=>'snapshot-ppp']], 200),
             Http::response(array_map(fn ($id) => ['.id'=>'*'.$id, 'name'=>'snapshot-ppp'],
-                range(1, AaaInventoryReader::MAX_ROWS + 1)), 200),
-            Http::response(str_repeat(' ', AaaInventoryReader::MAX_BYTES).'[{".id":"*P","name":"snapshot-ppp"}]', 200),
+                range(1, AaaInventoryReader::maxRows() + 1)), 200),
+            Http::response(str_repeat(' ', AaaInventoryReader::maxBytes()).'[{".id":"*P","name":"snapshot-ppp"}]', 200),
         ] as $failure) {
             $ppp = $failure;
             $refresh('failed');

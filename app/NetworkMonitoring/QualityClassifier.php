@@ -29,15 +29,15 @@ class QualityClassifier
         $latency = $result['latency_ms'] ?? null;
         $variation = $result['rtt_variation_ms'] ?? null;
 
-        if (($loss !== null && $loss >= ($limits['loss_bad_pct'] ?? 5))
-            || ($latency !== null && $latency >= ($limits['latency_bad_ms'] ?? 350))
-            || ($variation !== null && $variation >= ($limits['variation_bad_ms'] ?? 100))) {
+        if (($loss !== null && $loss >= $limits['loss_bad_pct'])
+            || ($latency !== null && $latency >= $limits['latency_bad_ms'])
+            || ($variation !== null && $variation >= $limits['variation_bad_ms'])) {
             return 'bad';
         }
 
-        if (($loss !== null && $loss >= ($limits['loss_degraded_pct'] ?? 1))
-            || ($latency !== null && $latency >= ($limits['latency_degraded_ms'] ?? 150))
-            || ($variation !== null && $variation >= ($limits['variation_degraded_ms'] ?? 50))) {
+        if (($loss !== null && $loss >= $limits['loss_degraded_pct'])
+            || ($latency !== null && $latency >= $limits['latency_degraded_ms'])
+            || ($variation !== null && $variation >= $limits['variation_degraded_ms'])) {
             return 'degraded';
         }
 

@@ -4,7 +4,7 @@ Menu Infrastruktur → Fingerprint (super_admin) berisi Overview & Perangkat, Pe
 
 ## Penjadwalan
 
-Master dan semua jadwal baru default OFF. Reboot opt-in existing tetap pukul 03:00 WIB kecuali jadwal reboot kustom aktif. Jadwal kustom tetap menghormati auto_reboot_enabled. Pengecualian tiap operasi dikelola melalui form jadwal. Interval tersedia dalam kelipatan waktu harian WIB. Jika master OFF atau jadwal dimatikan, job scheduled yang masih antre dilewati. Perubahan jadwal tidak mengirim operasi yang terlewat secara retroaktif.
+Master dan semua jadwal baru default OFF. Reboot opt-in existing tetap pada jam FINGERPRINT_LEGACY_REBOOT_TIME (default 03:00 zona waktu APP_TIMEZONE) kecuali jadwal reboot kustom aktif. Jadwal kustom tetap menghormati auto_reboot_enabled. Pengecualian tiap operasi dikelola melalui form jadwal. Interval tersedia dalam kelipatan waktu harian WIB. Jika master OFF atau jadwal dimatikan, job scheduled yang masih antre dilewati. Perubahan jadwal tidak mengirim operasi yang terlewat secara retroaktif.
 
 Post-reboot otomatis baru default OFF, aktifkan bersama master secara eksplisit. Manual reboot memilih checkbox per permintaan (default ON jika berhak mengubah jam). Jeda awal 30 detik, pengecekan ulang 15 detik, batas tunggu 300 detik, toleransi 3 detik. Set waktu hanya setelah respons pembacaan jam valid. Jam diverifikasi dengan pembacaan kembali. Queue tetap serial, bukan sleep. Respons UDP tidak membuktikan reboot fisik; status sent dan uncertain dipisahkan. Reboot tidak diulang otomatis. Cooldown 10 menit per mesin setelah hasil reboot.
 

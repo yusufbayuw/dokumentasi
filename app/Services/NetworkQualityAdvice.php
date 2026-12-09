@@ -50,7 +50,7 @@ class NetworkQualityAdvice
 
         if ($measurement->probe_type === 'icmp'
             && $measurement->packet_loss_pct !== null
-            && $loss >= (float) ($limits['loss_degraded_pct'] ?? 1)) {
+            && $loss >= (float) $limits['loss_degraded_pct']) {
             return [
                 'summary' => 'Ada packet loss pada sampel ICMP; indikasi stabilitas koneksi menurun.',
                 'steps' => [
@@ -62,7 +62,7 @@ class NetworkQualityAdvice
         }
 
         if ($measurement->latency_ms !== null
-            && $latency >= (float) ($limits['latency_degraded_ms'] ?? 150)) {
+            && $latency >= (float) $limits['latency_degraded_ms']) {
             return [
                 'summary' => 'Waktu respons tinggi dibanding ambang monitoring yang dikonfigurasi.',
                 'steps' => [
@@ -75,7 +75,7 @@ class NetworkQualityAdvice
 
         if ($measurement->probe_type === 'icmp'
             && $measurement->rtt_variation_ms !== null
-            && $variation >= (float) ($limits['variation_degraded_ms'] ?? 50)) {
+            && $variation >= (float) $limits['variation_degraded_ms']) {
             return [
                 'summary' => 'Variasi RTT antar-sampel meningkat; ini bukan ukuran jitter satu arah.',
                 'steps' => [

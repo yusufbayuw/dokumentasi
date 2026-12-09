@@ -70,9 +70,9 @@ class OperationalReadiness extends StatsOverviewWidget
         if (AaaBackendConnections::canAccess()) {
             $backends = AaaBackend::query()->where('enabled', true)->get(['id', 'last_status', 'last_success_at']);
             $attention = $backends->filter(fn (AaaBackend $backend): bool => $backend->last_status !== 'success'
-                || ! $backend->last_success_at || $backend->last_success_at->lt(now()->subHour()))->count();
+                || ! $backend->last_success_at || $backend->last_success_at->lt(now()->subMinutes((int) config('aaa.snapshot_max_age_minutes'))))->count();
             $stats[] = Stat::make('AAA perlu refresh', $backends->isEmpty() ? 'Belum ada backend aktif' : number_format($attention))
-                ->description($backends->count().' backend aktif; snapshot terbaru maksimal 1 jam')
+                ->description($backends->count().' backend aktif; snapshot terbaru maksimal '.config('aaa.snapshot_max_age_minutes').' menit')
                 ->color($attention > 0 ? 'warning' : 'gray')
                 ->url(AaaBackendConnections::getUrl())
                 ->icon('heroicon-o-server');

@@ -46,7 +46,7 @@ final class AaaInventoryExport extends DefaultValueBinder implements FromQuery, 
                 ->map(fn ($value, $key) => $key.': '.$value)->implode(' · '),
             (string) $row->accounting_updated_at, (string) $row->updated_at,
             $row->backend?->enabled && $row->backend?->last_status === 'success'
-                && $row->backend?->last_success_at?->gte(now()->subHour()) ? 'Terbaru' : 'Perlu refresh',
+                && $row->backend?->last_success_at?->gte(now()->subMinutes((int) config('aaa.snapshot_max_age_minutes'))) ? 'Terbaru' : 'Perlu refresh',
         ];
     }
 

@@ -19,7 +19,20 @@ use ZipArchive;
 
 final class AaaWorkbook
 {
-    public const MAX_ROWS = 25;
+    public static function maxRows(): int
+    {
+        return (int) config('cmdb.xlsx.max_rows');
+    }
+
+    public static function maxKib(): int
+    {
+        return (int) config('cmdb.xlsx.max_kib');
+    }
+
+    public static function limitsLabel(): string
+    {
+        return self::maxRows().' baris, '.self::maxKib().' KiB';
+    }
 
     private const FIELDS = [
         'mikrotik_local' => [
@@ -70,7 +83,7 @@ final class AaaWorkbook
                     $column = Coordinate::stringFromColumnIndex($index + 1);
                     $sheet->setCellValueExplicit($column.'1', $field, DataType::TYPE_STRING);
                     $sheet->getColumnDimension($column)->setWidth(25);
-                    $sheet->getStyle($column.'2:'.$column.(self::MAX_ROWS + 1))->getNumberFormat()->setFormatCode(NumberFormat::FORMAT_TEXT);
+                    $sheet->getStyle($column.'2:'.$column.(self::maxRows() + 1))->getNumberFormat()->setFormatCode(NumberFormat::FORMAT_TEXT);
                 }
                 $sheet->getStyle('A1:'.Coordinate::stringFromColumnIndex(count($fields)).'1')->getFont()->setBold(true);
                 $sheet->freezePane('A2');
@@ -87,15 +100,16 @@ final class AaaWorkbook
     }
 
     /** Same bounded reader for administrative and AAA templates. */
-    public static function readFields(string $path, array $fields, ?string $category = null, int $maxRows = self::MAX_ROWS): array
+    public static function readFields(string $path, array $fields, ?string $category = null, ?int $maxRows = null): array
     {
+        $maxRows ??= self::maxRows();
         $book = null;
         try {
             // Bound the compressed and expanded document before the XML reader.
             $size = filesize($path);
             $zip = new ZipArchive();
-            if ($size === false || $size > 1024 * 1024 || $zip->open($path, ZipArchive::RDONLY) !== true) {
-                throw new AaaInventoryException('Gunakan file XLSX maksimal 1 MB.');
+            if ($size === false || $size > self::maxKib() * 1024 || $zip->open($path, ZipArchive::RDONLY) !== true) {
+                throw new AaaInventoryException('Gunakan file XLSX maksimal '.self::maxKib().' KiB.');
             }
             try {
                 if ($zip->numFiles > 100 || $zip->locateName('xl/workbook.xml') === false) {

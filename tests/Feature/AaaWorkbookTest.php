@@ -54,6 +54,23 @@ class AaaWorkbookTest extends TestCase
         $this->assertArrayNotHasKey('radius_accounting_open', AaaWorkbook::categories('freeradius'));
     }
 
+    public function test_configured_row_limit_applies_to_reader_and_template(): void
+    {
+        $header = AaaWorkbook::fields('freeradius','radius_user');
+        $path = $this->workbook([$header, ['alice',null,'synthetic-only-secret'], ['bob',null,'synthetic-only-secret']]);
+        try {
+            config(['cmdb.xlsx.max_rows'=>2, 'cmdb.xlsx.max_kib'=>128]);
+            $this->assertCount(2, AaaWorkbook::read($path,'freeradius','radius_user'));
+            $this->assertSame('2 baris, 128 KiB', AaaWorkbook::limitsLabel());
+            config(['cmdb.xlsx.max_rows'=>1]);
+            $this->expectException(AaaInventoryException::class);
+            $this->expectExceptionMessage('maksimal 1 baris');
+            AaaWorkbook::read($path,'freeradius','radius_user');
+        } finally {
+            unlink($path);
+        }
+    }
+
     public function test_import_rejects_formula_duplicate_wrong_header_and_excess_rows(): void
     {
         $header = AaaWorkbook::fields('freeradius','radius_user');

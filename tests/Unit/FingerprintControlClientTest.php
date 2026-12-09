@@ -4,7 +4,7 @@ namespace Tests\Unit;
 
 use App\Support\FingerprintControlClient;
 use DateTimeImmutable;
-use PHPUnit\Framework\TestCase;
+use Tests\TestCase;
 use Rats\Zkteco\Lib\Helper\Util;
 use RuntimeException;
 

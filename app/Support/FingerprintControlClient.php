@@ -222,7 +222,7 @@ class FingerprintControlClient
 
     public static function encodeClock(DateTimeInterface $time): int
     {
-        $local = DateTimeImmutable::createFromInterface($time)->setTimezone(new DateTimeZone('Asia/Jakarta'));
+        $local = DateTimeImmutable::createFromInterface($time)->setTimezone(new DateTimeZone(config('app.timezone')));
         $year = (int) $local->format('Y');
         if ($year < 2000 || $year > 2099) {
             throw new RuntimeException('Tahun di luar rentang jam fingerprint.');
@@ -243,6 +243,6 @@ class FingerprintControlClient
         $seconds = $value % 86400;
         $date = sprintf('%04d-%02d-%02d %02d:%02d:%02d', $year, $month, $day, intdiv($seconds, 3600), intdiv($seconds % 3600, 60), $seconds % 60);
 
-        return new DateTimeImmutable($date, new DateTimeZone('Asia/Jakarta'));
+        return new DateTimeImmutable($date, new DateTimeZone(config('app.timezone')));
     }
 }

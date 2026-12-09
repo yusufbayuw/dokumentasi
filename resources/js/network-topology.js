@@ -398,7 +398,7 @@ function bootNetworkTopology() {
     }
 
     function overviewElements(nodes) {
-        const elements = [rootElement('ICT YTB', `${nodes.length} perangkat terdata`)];
+        const elements = [rootElement(raw.title || 'Infrastruktur', `${nodes.length} perangkat terdata`)];
         const buildings = [...groupBy(nodes, (node) => node.building || 'Tanpa Gedung').entries()]
             .sort((a, b) => b[1].length - a[1].length);
 

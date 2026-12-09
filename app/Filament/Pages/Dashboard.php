@@ -10,7 +10,10 @@ use Filament\Widgets\AccountWidget;
 
 class Dashboard extends \Filament\Pages\Dashboard
 {
-    protected static ?string $title = 'Dokumentasi ICT YTB';
+    public function getTitle(): string
+    {
+        return (string) config('app.name');
+    }
 
     protected static ?string $navigationLabel = 'Dashboard';
 

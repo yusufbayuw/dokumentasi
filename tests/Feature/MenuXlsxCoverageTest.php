@@ -61,6 +61,16 @@ class MenuXlsxCoverageTest extends TestCase
         $this->app->instance(ActivityLogger::class, $logger);
     }
 
+    public function test_clean_seeder_does_not_insert_unrelated_settings_and_branding_uses_config(): void
+    {
+        (require database_path('migrations/2023_12_29_203154_create_pengaturans_table.php'))->up();
+        $this->seed(\Database\Seeders\DatabaseSeeder::class);
+        $this->seed(\Database\Seeders\PengaturanSeeder::class);
+        $this->assertSame(0,DB::table('pengaturans')->count());
+        config(['app.name'=>'Dokumentasi Uji']);
+        $this->assertSame('Dokumentasi Uji',(new \App\Filament\Pages\Dashboard())->getTitle());
+    }
+
     public function test_new_menu_import_and_export_from_filament_with_private_file_cleanup(): void
     {
         Storage::fake('local');

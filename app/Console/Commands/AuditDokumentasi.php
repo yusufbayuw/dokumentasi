@@ -27,7 +27,7 @@ class AuditDokumentasi extends Command
         }
 
         $this->newLine();
-        $this->info('Audit Dokumentasi ICT YTB');
+        $this->info('Audit '.config('app.name'));
         $this->line('Mode read-only. Tidak ada data yang diubah.');
         $this->newLine();
 

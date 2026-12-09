@@ -31,7 +31,7 @@ Tab detail Gedung/Lantai/Ruangan/Tipe Perangkat/Unit mengekspor data sesuai reco
 
 ## Cara pakai
 
-Pilih Template XLSX, isi header sesuai template, dan unggah .xlsx. Untuk impor baru (bukan mekanisme impor legacy), maksimal 25 baris per file dan 1 MB. Gunakan ID referensi dari hasil ekspor menu master. Isi tanggal dalam format teks YYYY-MM-DD HH:MM:SS; boolean 0/1. Template jadwal fingerprint berasal dari ekspor saat ini, maksimal 60 baris key/value, hari serta ID pengecualian dipisahkan koma. Impor jadwal tidak langsung menyimpan atau menjalankan operasi.
+Pilih Template XLSX, isi header sesuai template, dan unggah .xlsx. Untuk impor baru (bukan mekanisme impor legacy), default maksimal 25 baris per file dan 1 MiB (dapat diatur melalui DOCUMENTATION_XLSX_MAX_ROWS dan DOCUMENTATION_XLSX_MAX_KIB). Gunakan ID referensi dari hasil ekspor menu master. Isi tanggal dalam format teks YYYY-MM-DD HH:MM:SS; boolean 0/1. Template jadwal fingerprint berasal dari ekspor saat ini, jumlah baris sesuai kunci konfigurasi jadwal yang tersedia, hari serta ID pengecualian dipisahkan koma. Impor jadwal tidak langsung menyimpan atau menjalankan operasi.
 
 Impor resource baru menggunakan validasi field eksplisit, Eloquent observers, izin view/create existing dan transaksi database. Gagal satu baris menyebabkan rollback seluruh file. Impor jaringan membatasi total IP yang dihasilkan per file sampai 65.534 host. Impor tidak mengubah data existing; duplikat yang melanggar identitas/constraint akan ditolak. Untuk operasi AAA remote, aturan khusus dan hasil per baris mengikuti AAA-XLSX.md.
 

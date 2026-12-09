@@ -52,12 +52,12 @@ class AaaRouterLocalWriter
             while (! $stream->eof()) {
                 $chunk = $stream->read(8192);
                 $body .= $chunk;
-                if (strlen($body)>AaaInventoryReader::MAX_BYTES || microtime(true)>$deadline || ($chunk==='' && ! $stream->eof())) {
+                if (strlen($body)>AaaInventoryReader::maxBytes() || microtime(true)>$deadline || ($chunk==='' && ! $stream->eof())) {
                     throw new AaaInventoryException('Pembacaan target tidak lengkap.');
                 }
             }
             $records = json_decode($body,true,32,JSON_THROW_ON_ERROR);
-            if (! is_array($records) || ! array_is_list($records) || count($records)>AaaInventoryReader::MAX_ROWS) {
+            if (! is_array($records) || ! array_is_list($records) || count($records)>AaaInventoryReader::maxRows()) {
                 throw new AaaInventoryException('Daftar target router tidak valid.');
             }
             $match = null;

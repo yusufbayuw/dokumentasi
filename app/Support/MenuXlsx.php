@@ -39,10 +39,10 @@ final class MenuXlsx
                 });
             $actions[] = Action::make('menuImportXlsx')->label('Impor XLSX')->icon('heroicon-o-arrow-up-tray')
                 ->visible(fn () => $canImport() && self::localUploads())
-                ->modalDescription('Gunakan template menu ini. Maksimal 25 baris, 1 MB. Menambah data baru saja; tidak mengubah data existing. Isikan ID referensi dari data master dan tanggal sebagai teks YYYY-MM-DD HH:MM:SS.')
+                ->modalDescription('Gunakan template menu ini. Maksimal '.AaaWorkbook::limitsLabel().'. Menambah data baru saja; tidak mengubah data existing. Isikan ID referensi dari data master dan tanggal sebagai teks YYYY-MM-DD HH:MM:SS.')
                 ->form([FileUpload::make('file')->label('File XLSX')->storeFiles(false)->disk('local')->visibility('private')
                     ->acceptedFileTypes(['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])
-                    ->maxSize(1024)->required()->previewable(false)])
+                    ->maxSize(\App\Support\AaaWorkbook::maxKib())->required()->previewable(false)])
                 ->action(function (array $data) use ($canImport, $importFields, $import): void {
                     abort_unless($canImport() && self::localUploads(), 403);
                     $file = $data['file'] ?? null;

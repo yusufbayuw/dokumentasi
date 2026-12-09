@@ -172,8 +172,8 @@ class FingerprintService
             }
 
             // The two reads above already satisfy the adapter's write
-            // preflight. Capture server time at actual execution, in WIB.
-            $client->writeTime(now('Asia/Jakarta'));
+            // preflight. Capture server time at actual execution, in the configured local timezone.
+            $client->writeTime(now(config('app.timezone')));
             $after = $this->clockDrift($client);
             try {
                 $reference->assertSynchronized();

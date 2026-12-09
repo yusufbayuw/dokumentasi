@@ -170,7 +170,7 @@ class DeviceResource extends Resource
                             ->inline(false),
                         Forms\Components\Toggle::make('auto_reboot_enabled')
                             ->label('Reboot Otomatis (Opt-in)')
-                            ->helperText('Khusus fingerprint. Default pukul 03:00 WIB; jadwal kustom di Infrastruktur → Fingerprint.')
+                            ->helperText('Khusus fingerprint. Default pukul '.config('cmdb.fingerprint.legacy_reboot_time').' ('.config('app.timezone').'); jadwal kustom di Infrastruktur → Fingerprint.')
                             ->default(false)
                             ->inline(false),
                     ]),

@@ -43,12 +43,12 @@ class AaaRouterUserManagerWriter
             while (! $stream->eof()) {
                 $chunk = $stream->read(8192);
                 $body .= $chunk;
-                if (strlen($body)>AaaInventoryReader::MAX_BYTES || microtime(true)>$deadline || ($chunk==='' && ! $stream->eof())) {
+                if (strlen($body)>AaaInventoryReader::maxBytes() || microtime(true)>$deadline || ($chunk==='' && ! $stream->eof())) {
                     throw new AaaInventoryException('Pembacaan User Manager tidak lengkap.');
                 }
             }
             $data = json_decode($body,true,32,JSON_THROW_ON_ERROR);
-            if (! is_array($data) || ! array_is_list($data) || count($data)>AaaInventoryReader::MAX_ROWS) {
+            if (! is_array($data) || ! array_is_list($data) || count($data)>AaaInventoryReader::maxRows()) {
                 throw new AaaInventoryException('Daftar User Manager tidak valid atau terlalu besar.');
             }
             $rows = [];

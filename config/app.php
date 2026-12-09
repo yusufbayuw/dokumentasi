@@ -16,7 +16,11 @@ return [
     |
     */
 
-    'name' => env('APP_NAME', 'Laravel'),
+    'name' => env('APP_NAME', 'Dokumentasi ICT YTB'),
+    'organization_name' => env('APP_ORGANIZATION_NAME', 'Yayasan Taruna Bakti'),
+    'brand_logo' => env('APP_BRAND_LOGO', 'images/brand.png'),
+    'favicon' => env('APP_FAVICON', 'images/favicon.png'),
+    'diagram_label' => env('APP_DIAGRAM_LABEL', env('APP_NAME', 'ICT YTB')),
 
     /*
     |--------------------------------------------------------------------------
@@ -70,7 +74,7 @@ return [
     |
     */
 
-    'timezone' => 'Asia/Jakarta',
+    'timezone' => env('APP_TIMEZONE', 'Asia/Jakarta'),
 
     /*
     |--------------------------------------------------------------------------

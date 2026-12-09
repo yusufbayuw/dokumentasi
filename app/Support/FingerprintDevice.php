@@ -5,13 +5,67 @@ namespace App\Support;
 use App\Models\Device;
 use App\Models\FingerprintConnectionProfile;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 final class FingerprintDevice
 {
+    private static function typeCodes(): array
+    {
+        return self::normalizedList(config('cmdb.fingerprint.type_codes', []));
+    }
+
+    private static function legacyTypeTokens(): array
+    {
+        return self::normalizedList(config('cmdb.fingerprint.legacy_type_tokens', []));
+    }
+
+    private static function normalizedList(array $values): array
+    {
+        return array_values(array_unique(array_filter(
+            array_map(fn ($value) => mb_strtolower(trim((string) $value)), $values),
+            fn ($value) => $value !== '',
+        )));
+    }
+
     public static function isSupported(Device $device): bool
     {
-        return str_contains(mb_strtolower((string) $device->type?->nama), 'finger');
+        $type = $device->type;
+        if (! $type) {
+            return false;
+        }
+        $codes = self::typeCodes();
+        if ($codes !== []) {
+            return in_array(mb_strtolower(trim((string) $type->kode)), $codes, true);
+        }
+        $name = mb_strtolower((string) $type->nama);
+        foreach (self::legacyTypeTokens() as $token) {
+            if (str_contains($name, $token)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** The same selection is used by fleet operations and individual devices. */
+    public static function filterTypes(Builder $query): void
+    {
+        $codes = self::typeCodes();
+        if ($codes !== []) {
+            $query->whereIn(DB::raw('LOWER(TRIM(kode))'), $codes);
+            return;
+        }
+        $tokens = self::legacyTypeTokens();
+        $query->where(function (Builder $query) use ($tokens): void {
+            $query->whereRaw('1 = 0');
+            foreach ($tokens as $token) {
+                // Treat wildcard characters in configured names literally.
+                $literal = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $token);
+                $query->orWhereRaw("LOWER(nama) LIKE ? ESCAPE '!'", ['%'.$literal.'%']);
+            }
+        });
     }
 
     /**

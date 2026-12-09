@@ -93,8 +93,8 @@ final class MenuResourceImport
     public static function create(string $resource, #[\SensitiveParameter] array $rows): void
     {
         abort_unless(self::allowed($resource), 403);
-        if ($rows === [] || count($rows) > AaaWorkbook::MAX_ROWS) {
-            throw new AaaInventoryException('Impor memerlukan 1–25 baris.');
+        if ($rows === [] || count($rows) > AaaWorkbook::maxRows()) {
+            throw new AaaInventoryException('Impor memerlukan 1–'.\App\Support\AaaWorkbook::maxRows().' baris.');
         }
         $rules = self::rules($resource);
         $model = $resource::getModel();

@@ -65,11 +65,11 @@
 <body>
     <div class="cover">
         <h1 style="margin-bottom: 1pt">Dokumentasi Sistem & Teknologi Informasi</h1>
-        <h1 style="margin-top: 1pt">Yayasan Taruna Bakti</h1>
+        <h1 style="margin-top: 1pt">{{ config('app.organization_name') }}</h1>
         <p class="cover-note">
-            Dokumen ini digenerate melalui Sistem Dokumentasi ICT Yayasan Taruna Bakti pada
-            {{ now()->timezone('Asia/Jakarta')->format('d-m-Y') }} pukul
-            {{ now()->timezone('Asia/Jakarta')->format('H:i:s') }} WIB.
+            Dokumen ini digenerate melalui {{ config('app.name') }} pada
+            {{ now()->timezone(config('app.timezone'))->format('d-m-Y') }} pukul
+            {{ now()->timezone(config('app.timezone'))->format('H:i:s T') }}.
             Untuk mendapatkan dokumen terbaru silakan menghubungi Administrator.
         </p>
     </div>
