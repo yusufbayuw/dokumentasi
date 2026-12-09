@@ -5,6 +5,7 @@ namespace App\Filament\Resources\PengaturanResource\Pages;
 use App\Filament\Resources\PengaturanResource;
 use App\Support\AaaInventoryException;
 use App\Support\AaaWorkbook;
+use App\Support\BrandingAssets;
 use App\Support\MenuXlsx;
 use App\Support\OperationalSettings;
 use Filament\Actions\Action;
@@ -104,6 +105,46 @@ class ManagePengaturans extends Page
                         }
                     }),
             ])->label('Excel (XLSX)')->icon('heroicon-o-document-text')->button(),
+            Action::make('uploadBranding')->label('Unggah logo / favicon')->icon('heroicon-o-photo')
+                ->visible(fn () => OperationalSettings::canEdit(auth()->user()) && MenuXlsx::localUploads())
+                ->modalDescription('Gambar baru langsung diterapkan. Simpan perubahan formulir lainnya terlebih dahulu. PNG, JPEG atau WebP maksimal 1 MiB, 2048 × 2048 piksel.')
+                ->modalSubmitActionLabel('Unggah & terapkan')
+                ->form([
+                    Forms\Components\Select::make('kind')->label('Jenis aset')
+                        ->options(['app.brand_logo'=>'Logo','app.favicon'=>'Favicon'])->required(),
+                    Forms\Components\FileUpload::make('file')->label('Gambar')
+                        ->storeFiles(false)->disk('local')->visibility('private')
+                        ->acceptedFileTypes(['image/png','image/jpeg','image/webp'])
+                        ->maxSize(1024)->previewable(false)->required(),
+                ])
+                ->action(function (array $data): void {
+                    abort_unless(OperationalSettings::canEdit(auth()->user()) && MenuXlsx::localUploads(),403);
+                    $file = $data['file'] ?? null;
+                    $path = null;
+                    $saved = false;
+                    try {
+                        if (! $file instanceof TemporaryUploadedFile
+                            || ! in_array($data['kind'] ?? null,['app.brand_logo','app.favicon'],true)) {
+                            throw new AaaInventoryException('Jenis aset atau file tidak valid.');
+                        }
+                        $path = BrandingAssets::store($file->getRealPath());
+                        app(OperationalSettings::class)->saveBranding(auth()->user(),$data['kind'],$path);
+                        $saved = true;
+                        Notification::make()->title('Aset branding tersimpan')->success()->send();
+                        $this->redirect(PengaturanResource::getUrl());
+                    } catch (AaaInventoryException $e) {
+                        Notification::make()->title('Unggah ditolak')->body(e($e->getMessage()))->warning()->send();
+                    } catch (Throwable) {
+                        Notification::make()->title('Aset tidak dapat disimpan')->danger()->send();
+                    } finally {
+                        if ($path !== null && ! $saved) {
+                            \Illuminate\Support\Facades\Storage::disk('local')->delete($path);
+                        }
+                        if ($file instanceof TemporaryUploadedFile) {
+                            try {$file->delete();} catch (Throwable) {}
+                        }
+                    }
+                }),
             Action::make('resetDefaults')->label('Pulihkan default server')->color('gray')
                 ->visible(fn () => OperationalSettings::canEdit(auth()->user()))
                 ->requiresConfirmation()->modalDescription('Hanya mengisi ulang formulir. Perubahan baru berlaku setelah Simpan.')

@@ -30,8 +30,8 @@ final class OperationalSettings
             'app.name' => $text('Umum','Nama aplikasi'),
             'app.organization_name' => $text('Umum','Nama institusi'),
             'app.diagram_label' => $text('Umum','Judul diagram jaringan'),
-            'app.brand_logo' => $text('Umum','Path logo','asset','Path gambar lokal yang sudah tersedia di public/.'),
-            'app.favicon' => $text('Umum','Path favicon','asset','Path gambar lokal yang sudah tersedia di public/.'),
+            'app.brand_logo' => $text('Umum','Path logo','asset','Pilih aset lokal atau gunakan Unggah logo / favicon.'),
+            'app.favicon' => $text('Umum','Path favicon','asset','Pilih aset lokal atau gunakan Unggah logo / favicon.'),
             'app.timezone' => $text('Umum','Zona waktu lokal','timezone','Jadwal dan konversi waktu fingerprint/laporan; zona waktu penyimpanan database tidak diubah.'),
             'cmdb.xlsx.max_rows' => $number('Umum','Maksimum baris impor XLSX',1,50),
             'cmdb.xlsx.max_kib' => $number('Umum','Maksimum ukuran XLSX (KiB)',64,4096),
@@ -161,7 +161,7 @@ final class OperationalSettings
                     $value = array_values(array_intersect($value, $this->baseline[$key]));
                 }
                 $values[$key] = $this->normalize($key, $value, true);
-                if ($spec['type'] === 'asset' && ! is_file(public_path($values[$key]))) {
+                if ($spec['type'] === 'asset' && ! BrandingAssets::exists($values[$key])) {
                     // A removed deployment asset must not make every request fail.
                     $values[$key] = $this->baseline[$key];
                 }
@@ -255,8 +255,9 @@ final class OperationalSettings
             if ($type === 'timezone' && ! in_array($value,timezone_identifiers_list(),true)) {
                 throw $invalid();
             }
-            if ($type === 'asset' && (! preg_match('~\A(?:images|storage/branding)/[a-zA-Z0-9_./-]+\.(?:png|jpe?g|webp|ico|svg)\z~iD',$value)
-                || str_contains($value,'..') || (! $stored && ! is_file(public_path($value))))) {
+            if ($type === 'asset' && ((! BrandingAssets::managed($value)
+                && ! preg_match('~\A(?:images|storage/branding)/[a-zA-Z0-9_./-]+\.(?:png|jpe?g|webp|ico|svg)\z~iD',$value))
+                || str_contains($value,'..') || (! $stored && ! BrandingAssets::exists($value)))) {
                 throw $invalid();
             }
         }
@@ -311,6 +312,20 @@ final class OperationalSettings
             $values[$key] = $data[$field] === $defaultForm[$field] ? $defaults[$key] : $this->normalize($key,$data[$field]);
         }
         $this->validateEffective($values);
+        $this->persist($actor, $values, $defaults);
+    }
+
+    public function saveBranding(User $actor, string $key, string $path): void
+    {
+        abort_unless(self::canEdit($actor),403);
+        if (! in_array($key, ['app.brand_logo','app.favicon'],true) || ! BrandingAssets::managed($path)) {
+            throw ValidationException::withMessages(['data'=>'Jenis aset tidak valid.']);
+        }
+        $this->persist($actor, [$key=>$this->normalize($key,$path)], $this->defaults());
+    }
+
+    private function persist(User $actor, array $values, array $defaults): void
+    {
         $lock = Cache::lock('dokumentasi:operational-settings',30);
         if (! $lock->get()) {
             throw ValidationException::withMessages(['data'=>'Pengaturan sedang disimpan oleh pengguna lain.']);

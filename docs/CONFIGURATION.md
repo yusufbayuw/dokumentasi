@@ -28,7 +28,7 @@ Tabel berikut mendokumentasikan default instalasi. Semua parameter operasional d
 | APP_FAVICON | images/favicon.png |
 | APP_TIMEZONE | Asia/Jakarta |
 
-Logo/favicon dapat dipilih melalui path aset gambar lokal yang sudah tersedia di public/images atau public/storage/branding. Unggah/deploy gambar baru tetap menggunakan mekanisme aset server. Zona waktu UI mengendalikan jadwal, laporan PDF dan konversi jam fingerprint, bukan zona waktu penyimpanan timestamp database. Periksa jadwal dan jam mesin jika mengubah zona waktu.
+Logo/favicon dapat diganti melalui **Unggah logo / favicon** pada halaman Pengaturan. Pilih jenis aset dan unggah PNG, JPEG, atau WebP (maksimal 1 MiB dan 2048 × 2048 piksel); tombol Unggah & terapkan langsung menyimpan aset yang dipilih tanpa mengubah pengaturan lain. Simpan perubahan formulir lainnya sebelum unggah. Aset diproses ulang menjadi PNG dengan GD, disimpan di storage/app/branding, dan disajikan melalui rute gambar terbatas tanpa memerlukan storage:link. Path aset deployment existing tetap didukung. Backup juga folder storage/app/branding; file ekspor XLSX hanya menyimpan referensi aset, bukan isi gambar. File gambar yang pernah digunakan dipertahankan untuk pemulihan; kelola retensinya bersama backup. Zona waktu UI mengendalikan jadwal, laporan PDF dan konversi jam fingerprint, bukan zona waktu penyimpanan timestamp database. Periksa jadwal dan jam mesin jika mengubah zona waktu.
 
 ## Fingerprint
 

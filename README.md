@@ -162,7 +162,7 @@ Pemeriksaan meliputi konflik IP lintas device/interface, booked mismatch, IP di 
 
 ## Backup
 
-Backup operasional harus mencakup database, `storage/public`, `APP_KEY`, dan konfigurasi deployment/Supervisor. Lakukan restore drill berkala; backup yang tidak pernah diuji restore belum dapat dianggap backup operasional.
+Backup operasional harus mencakup database, `storage/public`, `storage/app/branding` (jika menggunakan unggah logo/favicon), `APP_KEY`, dan konfigurasi deployment/Supervisor. Lakukan restore drill berkala; backup yang tidak pernah diuji restore belum dapat dianggap backup operasional.
 
 ## Quality Guard / CI
 

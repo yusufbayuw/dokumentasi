@@ -179,6 +179,67 @@ class OperationalSettingsTest extends TestCase
         }
     }
 
+    public function test_branding_upload_applies_only_selected_asset_and_serves_png_without_public_symlink(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $settings = app(OperationalSettings::class);
+        $data = $settings->formData();
+        $data['cmdb__xlsx__max_rows'] = 13;
+        $settings->save($this->admin,$data);
+        $file = \Illuminate\Http\UploadedFile::fake()->image('logo.jpg',120,60);
+        Livewire::test(ManagePengaturans::class)->assertActionVisible('uploadBranding')->mountAction('uploadBranding')
+            ->setActionData(['kind'=>'app.brand_logo'])
+            ->set('mountedActionsData.0.file',[$file])
+            ->callMountedAction()->assertHasNoActionErrors()->assertRedirect();
+        $path = json_decode(DB::table('pengaturans')->where('nama','runtime.app.brand_logo')->value('nilai'),true);
+        $this->assertMatchesRegularExpression('~^branding/[a-f0-9]{32}\.png$~',$path);
+        $this->assertSame('13',DB::table('pengaturans')->where('nama','runtime.cmdb.xlsx.max_rows')->value('nilai'));
+        $this->assertNull(DB::table('pengaturans')->where('nama','runtime.app.favicon')->value('nilai'));
+        $this->assertSame([],\Illuminate\Support\Facades\Storage::disk('local')->allFiles('livewire-tmp'));
+        $png = \Illuminate\Support\Facades\Storage::disk('local')->get($path);
+        $this->assertSame(IMAGETYPE_PNG,getimagesizefromstring($png)[2]);
+        $response = $this->get('/'.$path)->assertOk()->assertHeader('Content-Type','image/png')
+            ->assertHeader('X-Content-Type-Options','nosniff');
+        $this->assertSame($png,$response->streamedContent());
+        $this->get('/branding/not-a-generated-file.png')->assertNotFound();
+        $settings->enter();
+        try {
+            $this->assertSame($path,config('app.brand_logo'));
+            $this->assertStringEndsWith('/'.$path,Filament::getDefaultPanel()->getBrandLogo());
+        } finally {
+            $settings->leave();
+        }
+    }
+
+    public function test_branding_rejects_non_raster_and_excess_dimensions_and_unapproved_save(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $path = tempnam(sys_get_temp_dir(),'branding-qa-');
+        try {
+            file_put_contents($path,'<svg xmlns="http://www.w3.org/2000/svg"><script>unsafe</script></svg>');
+            foreach ([false,true] as $wide) {
+                if ($wide) {
+                    $image = imagecreatetruecolor(2049,1);
+                    imagepng($image,$path);
+                }
+                try {
+                    \App\Support\BrandingAssets::store($path);
+                    $this->fail('Unsupported image must not be stored.');
+                } catch (\App\Support\AaaInventoryException) {
+                    $this->assertSame([],\Illuminate\Support\Facades\Storage::disk('local')->allFiles('branding'));
+                }
+            }
+        } finally {
+            unlink($path);
+        }
+        $viewer = User::create(['name'=>'Viewer','username'=>'qa-branding-viewer']);
+        $viewer->assignRole(Role::findOrCreate('super_admin','web'));
+        $viewer->givePermissionTo(Permission::findOrCreate('view_any_pengaturan','web'));
+        $this->actingAs($viewer);
+        Livewire::test(ManagePengaturans::class)->assertActionHidden('uploadBranding');
+        $this->assertSame(0,DB::table('pengaturans')->count());
+    }
+
     public function test_server_revocation_cannot_be_overridden_by_saved_settings(): void
     {
         config(['aaa.freeradius_write_enabled'=>true,'network_quality.allowed_tcp_ports'=>[443,8443]]);
