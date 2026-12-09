@@ -1,5 +1,8 @@
 # Fingerprint Management Advanced
 
+**Konfigurasi operasional UI:** Administrator → Pengaturan menyimpan override database untuk pengaturan yang didukung (lihat [CONFIGURATION.md](CONFIGURATION.md)). Nilai environment di bawah menjadi default dan pembatasan keamanan server; endpoint, CA, izin write, kredensial dan aturan keamanan tetap tidak dapat dilewati dari UI.
+
+
 Menu Infrastruktur → Fingerprint (super_admin) berisi Overview & Perangkat, Penjadwalan, Pengguna, Absensi, dan Riwayat. Header Perangkat memiliki ActionGroup Fingerprint dengan tooltip. Reboot All menggunakan modal konfirmasi biasa dengan checkbox Sync Time setelah perangkat siap, tanpa teks REBOOT ALL. Pengelolaan individual existing tetap tersedia dan sekarang memakai manifest/queue fleet yang sama. Semua operasi hanya untuk fingerprint dengan IPv4 valid.
 
 ## Penjadwalan

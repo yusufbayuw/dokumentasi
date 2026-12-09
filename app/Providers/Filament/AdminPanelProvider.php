@@ -35,12 +35,12 @@ class AdminPanelProvider extends PanelProvider
             ->login(Login::class)
             ->darkMode(true)
             ->databaseNotifications()
-            ->brandName(config('app.name'))
-            ->brandLogo(asset(config('app.brand_logo')))
+            ->brandName(fn () => config('app.name'))
+            ->brandLogo(fn () => asset(config('app.brand_logo')))
             ->brandLogoHeight('4rem')
             ->topNavigation()
             ->profile()
-            ->favicon(asset(config('app.favicon')))
+            ->favicon(fn () => asset(config('app.favicon')))
             ->sidebarCollapsibleOnDesktop()
             ->colors([
                 'danger' => Color::Red,

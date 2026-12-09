@@ -1,5 +1,8 @@
 # AAA Phase 3 — MikroTik User Manager provisioning (increment 1)
 
+**Konfigurasi operasional UI:** Administrator → Pengaturan menyimpan override database untuk pengaturan yang didukung (lihat [CONFIGURATION.md](CONFIGURATION.md)). Nilai environment di bawah menjadi default dan pembatasan keamanan server; endpoint, CA, izin write, kredensial dan aturan keamanan tetap tidak dapat dilewati dari UI.
+
+
 Independent opt-in for User Manager on RouterOS v7, using the existing AAA queue, encrypted writer credentials, change history, and backend lock. MikroTik Local rules remain separate, FreeRADIUS provisioning is independently opt-in; see [AAA-FREERADIUS.md](AAA-FREERADIUS.md). No router is contacted at deploy.
 
 ## Configuration and acceptance

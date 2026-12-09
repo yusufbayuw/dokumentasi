@@ -1,5 +1,8 @@
 # AAA & RADIUS Management — Phase 1
 
+**Konfigurasi operasional UI:** Administrator → Pengaturan menyimpan override database untuk pengaturan yang didukung (lihat [CONFIGURATION.md](CONFIGURATION.md)). Nilai environment di bawah menjadi default dan pembatasan keamanan server; endpoint, CA, izin write, kredensial dan aturan keamanan tetap tidak dapat dilewati dari UI.
+
+
 This feature adds three separate inventory modes in one Filament menu: MikroTik Local, MikroTik User Manager and FreeRADIUS. For separately enabled provisioning see [AAA-MIKROTIK-LOCAL.md](AAA-MIKROTIK-LOCAL.md), [AAA-USER-MANAGER.md](AAA-USER-MANAGER.md) and [AAA-FREERADIUS.md](AAA-FREERADIUS.md). Inventory is disabled by default and never modifies existing Hotspot or NAC EAP-TLS code, RouterOS configurations, RADIUS authentication, or network users. Separately enabled provisioning can change supported account metadata. This application is not a RADIUS server or an authentication test.
 
 ## Prepare

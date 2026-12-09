@@ -1,5 +1,8 @@
 # Excel (XLSX) untuk AAA & RADIUS
 
+**Konfigurasi operasional UI:** Administrator → Pengaturan menyimpan override database untuk pengaturan yang didukung (lihat [CONFIGURATION.md](CONFIGURATION.md)). Nilai environment di bawah menjadi default dan pembatasan keamanan server; endpoint, CA, izin write, kredensial dan aturan keamanan tetap tidak dapat dilewati dari UI.
+
+
 Pada halaman MikroTik Local, MikroTik User Manager, dan FreeRADIUS, buka **Excel (XLSX)**:
 1. **Ekspor XLSX** mengekspor seluruh snapshot yang sesuai filter/pencarian tabel (bukan hanya halaman aktif), termasuk sesi/accounting yang diaktifkan. Tidak ada password, secret, OTP, atau kredensial layanan.
 2. **Template XLSX**: pilih jenis data, isi header yang tersedia tanpa mengganti nama kolom atau menambahkan sheet.

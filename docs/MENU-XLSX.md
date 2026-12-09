@@ -22,7 +22,7 @@ Ekspor tersedia pada semua halaman data/tabel Filament, termasuk halaman detail 
 | NAC Certificates | Metadata | Baru untuk client pending, tanpa private key |
 | NAC Auth Events | Ya | Tidak; histori autentikasi |
 | Role | Nama dan metadata | Role baru tanpa permission; pemberian permission tetap melalui form Shield |
-| Pengaturan | Nama dan keterangan, tanpa nilai | Setting baru, hanya super_admin yang juga memiliki izin create |
+| Pengaturan | Nilai efektif yang diizinkan UI (tanpa kredensial) | Memuat formulir; simpan manual dengan izin update_pengaturan |
 | AAA Backend Connections | Metadata endpoint, tanpa akun/password layanan | Backend baru nonaktif melalui service existing |
 | AAA MikroTik Local, User Manager, FreeRADIUS | Ya | Semua kategori yang didukung write; lihat AAA-XLSX.md |
 | AAA Refresh History, Provisioning History | Ya | Tidak; hasil operasi |
@@ -31,7 +31,7 @@ Tab detail Gedung/Lantai/Ruangan/Tipe Perangkat/Unit mengekspor data sesuai reco
 
 ## Cara pakai
 
-Pilih Template XLSX, isi header sesuai template, dan unggah .xlsx. Untuk impor baru (bukan mekanisme impor legacy), default maksimal 25 baris per file dan 1 MiB (dapat diatur melalui DOCUMENTATION_XLSX_MAX_ROWS dan DOCUMENTATION_XLSX_MAX_KIB). Gunakan ID referensi dari hasil ekspor menu master. Isi tanggal dalam format teks YYYY-MM-DD HH:MM:SS; boolean 0/1. Template jadwal fingerprint berasal dari ekspor saat ini, jumlah baris sesuai kunci konfigurasi jadwal yang tersedia, hari serta ID pengecualian dipisahkan koma. Impor jadwal tidak langsung menyimpan atau menjalankan operasi.
+Pilih Template XLSX, isi header sesuai template, dan unggah .xlsx. Untuk impor baru (bukan mekanisme impor legacy), default maksimal 25 baris per file dan 1 MiB (dapat diatur di Administrator → Pengaturan; environment menjadi default). Gunakan ID referensi dari hasil ekspor menu master. Isi tanggal dalam format teks YYYY-MM-DD HH:MM:SS; boolean 0/1. Template jadwal fingerprint berasal dari ekspor saat ini, jumlah baris sesuai kunci konfigurasi jadwal yang tersedia, hari serta ID pengecualian dipisahkan koma. Impor jadwal tidak langsung menyimpan atau menjalankan operasi.
 
 Impor resource baru menggunakan validasi field eksplisit, Eloquent observers, izin view/create existing dan transaksi database. Gagal satu baris menyebabkan rollback seluruh file. Impor jaringan membatasi total IP yang dihasilkan per file sampai 65.534 host. Impor tidak mengubah data existing; duplikat yang melanggar identitas/constraint akan ditolak. Untuk operasi AAA remote, aturan khusus dan hasil per baris mengikuti AAA-XLSX.md.
 

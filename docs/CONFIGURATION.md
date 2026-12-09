@@ -1,6 +1,21 @@
 # Konfigurasi instalasi dan operasional
 
-Atur di `.env` server tanpa mengubah source code. Default di bawah mempertahankan perilaku instalasi lama. Tidak ada menu atau role baru. Pengaturan yang sudah bisa diubah dari Filament (misalnya konfigurasi endpoint, perangkat, target layanan, jadwal fingerprint) tetap di sana. Perubahan environment memerlukan `php artisan config:clear`/config cache ulang dan restart worker sesuai panduan deployment. Jangan mengganti APP_KEY yang sudah digunakan.
+Buka **Administrator → Pengaturan**. Halaman existing menggunakan formulir Filament dengan tab Umum, Monitoring, Kualitas & Insiden, SNMP, Fingerprint, dan AAA & RADIUS. Super admin aktif dengan izin `view_any_pengaturan` dapat membaca; izin `update_pengaturan` juga diperlukan untuk Simpan dan Impor.
+
+Pengaturan operasional tersimpan di tabel `pengaturans` existing dengan nama kunci `runtime.*`. Urutan pembacaan: nilai UI (database) → default instalasi dari `.env` → default aplikasi. Jika nilai dikembalikan sama dengan default server, override dihapus. Tidak ada tabel, migration, role, permission, worker atau menu baru. Record lama tanpa prefix tidak dipakai dan tidak muncul pada formulir.
+
+- **Simpan konfigurasi** berlaku pada request web berikutnya, job berikutnya, dan eksekusi scheduler berikutnya. Tidak perlu edit .env, menjalankan config:clear atau restart worker untuk perubahan UI. Saat pertama deploy kode ini, restart worker sebagaimana prosedur upgrade biasa.
+- **Excel (XLSX)** mengekspor nilai efektif yang boleh dikelola UI. Impor dari file hasil ekspor memuat formulir untuk ditinjau; tidak menyimpan sampai tombol Simpan ditekan. Tidak memuat kredensial atau kunci infrastruktur.
+- **Pulihkan default server** hanya mengisi ulang formulir; simpan untuk menghapus override. Jangan mengubah nilai tanpa memahami dampak operasional.
+- Jika tabel belum dibuat pada instalasi baru, gunakan default server. Jika database/override tidak dapat dibaca, request dan eksekusi operasional gagal aman, bukan diam-diam mengaktifkan kembali konfigurasi lama.
+
+## Batas konfigurasi server
+
+Koneksi database, APP_KEY, kredensial dan transport mail/queue/cache, endpoint/DSN/CA yang dipercayai, aturan provisioning per endpoint, dan kunci API NAC tetap dikelola di server. UI mengatur koneksi AAA dari endpoint yang telah disetujui melalui Backend Connections. Akun layanan backend tetap dikelola di formulir existing dengan enkripsi.
+
+UI dapat mengaktifkan AAA read-only, monitoring kualitas, SNMP, remote probe, analisis insiden, dan notifikasi. Write AAA, integrasi Hotspot lama, SNMP v2c dan metrik interface legacy hanya boleh diaktifkan dalam izin server yang tersedia. UI tidak dapat memperluas CIDR, domain, port atau root OID di luar allowlist server, tetapi bisa memilih subsetnya. Jika server mencabut izin, nilai database tidak mengalahkan pembatasan tersebut. Remote probe memiliki izin independen pada JSON lokal. Operator server yang benar-benar perlu mengubah batas kepercayaan dapat mengubah `.env`, refresh config cache, dan restart worker.
+
+Tabel berikut mendokumentasikan default instalasi. Semua parameter operasional dalam tabel juga tersedia pada formulir Pengaturan; tidak perlu memasukkan nama environment secara manual. Konfigurasi perangkat, target, backend dan penjadwalan kustom fingerprint tetap pada menu masing-masing.
 
 ## Identitas
 
@@ -13,7 +28,7 @@ Atur di `.env` server tanpa mengubah source code. Default di bawah mempertahanka
 | APP_FAVICON | images/favicon.png |
 | APP_TIMEZONE | Asia/Jakarta |
 
-Logo/favicon dapat diganti dengan path aset deployment. Zona waktu mengendalikan tampilan laporan, penjadwalan, dan konversi jam fingerprint. Gunakan zona IANA valid; jangan mengganti zona waktu server yang sudah operasional tanpa menguji jadwal, jam mesin, dan interpretasi riwayat.
+Logo/favicon dapat dipilih melalui path aset gambar lokal yang sudah tersedia di public/images atau public/storage/branding. Unggah/deploy gambar baru tetap menggunakan mekanisme aset server. Zona waktu UI mengendalikan jadwal, laporan PDF dan konversi jam fingerprint, bukan zona waktu penyimpanan timestamp database. Periksa jadwal dan jam mesin jika mengubah zona waktu.
 
 ## Fingerprint
 

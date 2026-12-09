@@ -7,6 +7,14 @@ use Tests\TestCase;
 
 class NetworkRemoteProbeApiTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['database.default'=>'sqlite','database.connections.sqlite.database'=>':memory:']);
+        \Illuminate\Support\Facades\DB::purge('sqlite');
+        (require database_path('migrations/2023_12_29_203154_create_pengaturans_table.php'))->up();
+    }
+
     public function test_remote_reports_are_rejected_when_disabled(): void
     {
         config(['network_quality.enabled' => true, 'network_quality.remote.enabled' => false]);

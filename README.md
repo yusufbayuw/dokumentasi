@@ -40,7 +40,7 @@ DeviceInterface ───── DeviceConnection ───── DeviceInterface
 
 ## Konfigurasi instalasi
 
-Identitas, zona waktu, klasifikasi fingerprint dan tuning XLSX/AAA/monitoring menggunakan konfigurasi server. Lihat [docs/CONFIGURATION.md](docs/CONFIGURATION.md) dan .env.example. Default tetap kompatibel dengan instalasi sebelumnya.
+Identitas, zona waktu, klasifikasi fingerprint, aktivasi modul dan tuning XLSX/AAA/monitoring dapat diatur melalui Administrator → Pengaturan. Nilai database mengalahkan default .env dalam batas keamanan server. Lihat [docs/CONFIGURATION.md](docs/CONFIGURATION.md) dan .env.example. Default tetap kompatibel dengan instalasi sebelumnya.
 
 ## Persyaratan Production
 

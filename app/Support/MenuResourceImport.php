@@ -65,10 +65,6 @@ final class MenuResourceImport
                 'region'=>$text,'description'=>$note,'api_token'=>'required|string|min:32|max:256',
             ],
             R\Shield\RoleResource::class => ['name'=>'required|string|max:255'],
-            R\PengaturanResource::class => [
-                'nama'=>'required|string|max:255|unique:pengaturans,nama','keterangan'=>$text,
-                'nilai'=>'required|string|max:255',
-            ],
             default => throw new AaaInventoryException('Menu ini tidak mendukung impor.'),
         };
     }
@@ -83,7 +79,7 @@ final class MenuResourceImport
         if (! $resource::canViewAny() || ! $resource::canCreate()) {
             return false;
         }
-        if (in_array($resource, [R\Shield\RoleResource::class, R\PengaturanResource::class], true)) {
+        if (in_array($resource, [R\Shield\RoleResource::class], true)) {
             return auth()->user()?->hasRole('super_admin') === true;
         }
 

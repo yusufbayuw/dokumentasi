@@ -1,5 +1,8 @@
 # Network Quality Monitoring (Fase 0-4)
 
+**Konfigurasi operasional UI:** Administrator → Pengaturan menyimpan override database untuk pengaturan yang didukung (lihat [CONFIGURATION.md](CONFIGURATION.md)). Nilai environment di bawah menjadi default dan pembatasan keamanan server; endpoint, CA, izin write, kredensial dan aturan keamanan tetap tidak dapat dilewati dari UI.
+
+
 This opt-in module is intentionally independent of the legacy device ping.
 It adds ICMP multi-sample RTT/packet-loss/RTT variation, DNS A lookups, TCP
 connectivity, HTTPS status checks, an operational dashboard and service targets.

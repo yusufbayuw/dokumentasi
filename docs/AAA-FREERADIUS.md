@@ -1,5 +1,8 @@
 # FreeRADIUS user and group management
 
+**Konfigurasi operasional UI:** Administrator → Pengaturan menyimpan override database untuk pengaturan yang didukung (lihat [CONFIGURATION.md](CONFIGURATION.md)). Nilai environment di bawah menjadi default dan pembatasan keamanan server; endpoint, CA, izin write, kredensial dan aturan keamanan tetap tidak dapat dilewati dari UI.
+
+
 The existing **AAA & RADIUS → FreeRADIUS** page is read-only by default. Existing users, groups, memberships and optional accounting snapshots remain available without provisioning. Only active super administrators can use the module. No additional menu, roles, application migrations, credentials store, or workers are required.
 
 ## Enable a single backend
