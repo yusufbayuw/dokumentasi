@@ -222,8 +222,14 @@ class AaaInventoryReader
         try {
             $statement = $pdo->query('SELECT radacctid, username, acctupdatetime, groupname'.$from);
         } catch (PDOException $e) {
-            // Some standard schemas omit groupname. Retry only on MySQL's unknown-column error.
-            if (($e->errorInfo[0] ?? null) !== '42S22' || ($e->errorInfo[1] ?? null) !== 1054) {
+            // groupname is optional. With column-level grants MariaDB can
+            // report access denied (1143) even when the column does not exist.
+            // Retry only the fixed projection without groupname; required
+            // column access must still succeed or the whole refresh fails.
+            $state = $e->errorInfo[0] ?? null;
+            $code = (int) ($e->errorInfo[1] ?? 0);
+            if (! (($state === '42S22' && $code === 1054)
+                || ($state === '42000' && $code === 1143))) {
                 throw $e;
             }
             $statement = $pdo->query('SELECT radacctid, username, acctupdatetime, NULL AS groupname'.$from);
