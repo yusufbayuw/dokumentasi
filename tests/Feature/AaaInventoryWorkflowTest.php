@@ -80,6 +80,37 @@ class AaaInventoryWorkflowTest extends TestCase
         return $mock;
     }
 
+    public function test_freeradius_crud_reuses_writer_and_is_hidden_until_explicitly_enabled(): void
+    {
+        config(['aaa.endpoints.radius'=>['type'=>'freeradius','database'=>'radius','socket'=>'/tmp/radius-test.sock','write'=>true,'network_only'=>true]]);
+        $backend = app(AaaInventoryService::class)->save($this->admin, [
+            'name'=>'Radius test','mode'=>'freeradius','endpoint_key'=>'radius','username'=>'read-user',
+            'new_password'=>'synthetic-reader-secret','enabled'=>true,
+        ]);
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        $this->assertFalse(\App\Support\AaaFreeRadiusPolicy::configured($backend, $this->admin));
+        Livewire::test(AaaFreeRadius::class)->assertActionHidden('createRadiusUser')->assertActionHidden('createRadiusGroup');
+        config(['aaa.freeradius_write_enabled'=>true]);
+        app(AaaLocalChangeService::class)->configureWriter($this->admin, $backend->id, [
+            'username'=>'write-user','new_password'=>'synthetic-writer-secret','enabled'=>true,
+        ]);
+        $backend->forceFill(['last_status'=>'success','last_success_at'=>now()])->save();
+        $entry = AaaInventoryEntry::findOrFail($this->localEntry($backend, 'alice', 'radius_user', null, null));
+        $membership = AaaInventoryEntry::findOrFail($this->localEntry($backend, 'alice', 'radius_membership', 'staff', null, 'membership'));
+        $page = Livewire::test(AaaFreeRadius::class);
+        $page->assertActionVisible('createRadiusUser')->assertActionVisible('createRadiusGroup')
+            ->assertTableActionVisible('editRadius', $entry)
+            ->assertTableActionVisible('resetRadiusPassword', $entry)
+            ->assertTableActionHidden('editRadius', $membership)
+            ->call('mountTableAction', 'resetRadiusPassword')->assertOk()->assertSet('mountedTableActions', []);
+        $this->assertNotSame('synthetic-writer-secret', DB::table('aaa_local_writers')->where('aaa_backend_id',$backend->id)->value('password'));
+        config(['aaa.endpoints.radius.network_only'=>false]);
+        Livewire::test(AaaFreeRadius::class)->assertActionHidden('createRadiusUser')->assertTableActionHidden('editRadius',$entry);
+        $this->actingAs(User::findOrFail(2));
+        Livewire::test(AaaFreeRadius::class)->assertForbidden();
+    }
+
     public function test_all_three_pages_are_disabled_by_default_and_protected_by_role(): void
     {
         $pages = [AaaBackendConnections::class,AaaMikrotikLocal::class,AaaUserManager::class,AaaFreeRadius::class];

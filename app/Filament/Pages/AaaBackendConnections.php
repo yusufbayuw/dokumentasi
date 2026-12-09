@@ -91,7 +91,7 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                 Tables\Columns\TextColumn::make('endpoint_key')->label('Endpoint')->searchable(),
                 Tables\Columns\IconColumn::make('enabled')->label('Aktif')->boolean(),
                 Tables\Columns\TextColumn::make('writer_state')->label('Provisioning')->badge()
-                    ->state(fn (AaaBackend $record)=>! in_array($record->mode,['mikrotik_local','user_manager'],true) ? '—' : (AaaLocalChangeService::policy($record)::configured($record,auth()->user()) && $record->localWriter?->enabled ? 'Aktif' : 'Read-only'))
+                    ->state(fn (AaaBackend $record)=>(AaaLocalChangeService::policy($record)::configured($record,auth()->user()) && $record->localWriter?->enabled && ($record->mode !== 'freeradius' || $record->enabled) ? 'Aktif' : 'Read-only'))
                     ->color(fn ($state)=>$state==='Aktif'?'warning':'gray'),
                 Tables\Columns\TextColumn::make('refresh_schedule')->label('Refresh otomatis')->badge()
                     ->state(fn (AaaBackend $record) => ! $record->enabled || ! $record->auto_refresh_by ? 'Nonaktif'

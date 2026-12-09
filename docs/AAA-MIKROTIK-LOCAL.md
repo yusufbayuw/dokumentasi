@@ -1,6 +1,6 @@
 # AAA Phase 2 — MikroTik Local Management
 
-The phase-1 inventory remains available for all three modes. Local writes are opt-in, restricted to RouterOS v7 and a separate service account. No existing router is contacted by deploy. User Manager provisioning is separately configured as described in [AAA-USER-MANAGER.md](AAA-USER-MANAGER.md); FreeRADIUS remains read-only.
+The phase-1 inventory remains available for all three modes. Local writes are opt-in, restricted to RouterOS v7 and a separate service account. No existing router is contacted by deploy. User Manager provisioning is separately configured as described in [AAA-USER-MANAGER.md](AAA-USER-MANAGER.md); FreeRADIUS provisioning is independently opt-in; see [AAA-FREERADIUS.md](AAA-FREERADIUS.md).
 
 ## Configure (operator)
 

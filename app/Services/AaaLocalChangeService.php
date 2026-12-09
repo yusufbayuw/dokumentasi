@@ -9,6 +9,7 @@ use App\Models\AaaLocalChange;
 use App\Models\AaaLocalWriter;
 use App\Models\User;
 use App\Support\AaaAccess;
+use App\Support\AaaFreeRadiusPolicy;
 use App\Support\AaaInventoryException;
 use App\Support\AaaLocalPolicy;
 use App\Support\AaaUserManagerPolicy;
@@ -44,7 +45,7 @@ final class AaaLocalChangeService
                     throw new AaaInventoryException('Konfigurasi akun layanan write tidak valid.');
                 }
                 $input = $v->validated();
-                if (strcasecmp($input['username'],$backend->username)===0 || strcasecmp($input['username'],'admin')===0) {
+                if (strcasecmp($input['username'],$backend->username)===0 || strcasecmp($input['username'],'admin')===0 || ($backend->mode === 'freeradius' && strcasecmp($input['username'],'root')===0)) {
                     throw new AaaInventoryException('Gunakan akun layanan write terpisah; jangan gunakan akun inventory atau admin.');
                 }
                 $writer ??= new AaaLocalWriter();
@@ -106,6 +107,9 @@ final class AaaLocalChangeService
             self::expire();
             return DB::transaction(function () use ($actor,$backendId,$category,$operation,$entryId,$data): int {
                 $backend = AaaBackend::findOrFail($backendId);
+                if ($backend->mode === 'freeradius') {
+                    throw new AaaInventoryException('Gunakan pengelolaan FreeRADIUS.');
+                }
                 if (! self::fresh($backend)) {
                     throw new AaaInventoryException('Jalankan Test & Refresh terlebih dahulu; snapshot harus terbaru dan berhasil.');
                 }
@@ -203,7 +207,11 @@ final class AaaLocalChangeService
 
     public static function policy(AaaBackend $backend): string
     {
-        return $backend->mode==='user_manager' ? AaaUserManagerPolicy::class : AaaLocalPolicy::class;
+        return match ($backend->mode) {
+            'user_manager' => AaaUserManagerPolicy::class,
+            'freeradius' => AaaFreeRadiusPolicy::class,
+            default => AaaLocalPolicy::class,
+        };
     }
 
     private function revalidate(AaaLocalChange $change): array

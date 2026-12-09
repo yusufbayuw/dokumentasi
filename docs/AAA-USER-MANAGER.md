@@ -1,6 +1,6 @@
 # AAA Phase 3 — MikroTik User Manager provisioning (increment 1)
 
-Independent opt-in for User Manager on RouterOS v7, using the existing AAA queue, encrypted writer credentials, change history, and backend lock. MikroTik Local rules remain separate, FreeRADIUS is still inventory-only. No router is contacted at deploy.
+Independent opt-in for User Manager on RouterOS v7, using the existing AAA queue, encrypted writer credentials, change history, and backend lock. MikroTik Local rules remain separate, FreeRADIUS provisioning is independently opt-in; see [AAA-FREERADIUS.md](AAA-FREERADIUS.md). No router is contacted at deploy.
 
 ## Configuration and acceptance
 
@@ -19,6 +19,6 @@ Independent opt-in for User Manager on RouterOS v7, using the existing AAA queue
 - Assign Profile only to a disabled user; no duplicate user/profile pair, no automatic immediate activation or replacement. Attach Limitation only to an allowlisted reserved-prefix profile without any user-profile links. Full-week time window explicitly sent and verified; no link removal or reassignment. Profile/limitation semantics require use-profiles=yes on User Manager; operator must verify this and RADIUS accounting/interim updates and NAS enforcement. No changes to those settings. Metadata is readback, not proof effective quotas.
 - Inventory includes User Profiles and Profile Limitations, plus safe projected details (validity, starts-when, shared-users, group auth names, traffic/uptime, assignment state/end, limitation time window). No credentials in inventory. If RouterOS lacks an endpoint the whole read fails safely retaining prior data.
 - Read-only sessions use the `user_manager_sessions` endpoint opt-in after firmware verification. See [MikroTik User Manager accounting snapshots](AAA-RADIUS.md#mikrotik-user-manager-accounting-snapshots).
-- Voucher printing/export and batch generation are intentionally deferred: native generate-voucher/export can create files containing plaintext credentials on the router. A later voucher issuance flow needs one-time delivery, expiry, access checks, secure disposal and no bulk credential export. For now create a disabled user, attach approved profile and enable after review, with password provided by operator; no printable voucher artifact. FreeRADIUS CRUD remains a later increment.
+- Voucher printing/export and batch generation are intentionally deferred: native generate-voucher/export can create files containing plaintext credentials on the router. A later voucher issuance flow needs one-time delivery, expiry, access checks, secure disposal and no bulk credential export. For now create a disabled user, attach approved profile and enable after review, with password provided by operator; no printable voucher artifact. FreeRADIUS CRUD is documented separately in [AAA-FREERADIUS.md](AAA-FREERADIUS.md).
 
 Reference: https://help.mikrotik.com/docs/spaces/ROS/pages/2555940/User+Manager
