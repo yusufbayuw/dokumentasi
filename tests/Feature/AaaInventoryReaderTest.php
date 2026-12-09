@@ -230,6 +230,48 @@ class AaaInventoryReaderTest extends TestCase
         $this->assertNull($row['profile']);
     }
 
+    public function test_radius_accounting_supports_column_grants_without_groupname(): void
+    {
+        config(['aaa.endpoints.radius.accounting' => true]);
+        $fixture = $this->radiusFixture();
+        $fixture->exec('CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, acctupdatetime TEXT, acctstoptime TEXT)');
+        $fixture->exec("INSERT INTO radacct VALUES (10, 'alice', '2026-12-08 01:02:03', NULL), (11, 'bob', NULL, '2026-12-08 01:02:03')");
+        $pdo = $this->createMock(PDO::class);
+        $pdo->expects($this->exactly(5))->method('query')->willReturnCallback(function (string $sql) use ($fixture) {
+            if (str_contains($sql, 'acctupdatetime, groupname FROM radacct')) {
+                $exception = new PDOException('Synthetic column access denied');
+                $exception->errorInfo = ['42000', 1143];
+                throw $exception;
+            }
+            return $fixture->query($sql);
+        });
+
+        $rows = collect($this->radiusReader($pdo)->read($this->backend('freeradius')));
+        $row = $rows->sole('category', AaaInventoryEntry::RADIUS_ACCOUNTING_OPEN);
+        $this->assertSame('alice', $row['name']);
+        $this->assertNull($row['profile']);
+        $this->assertSame('2026-12-08 01:02:03', $row['accounting_updated_at']);
+    }
+
+    public function test_radius_accounting_still_fails_if_required_column_access_is_denied(): void
+    {
+        config(['aaa.endpoints.radius.accounting' => true]);
+        $fixture = $this->radiusFixture();
+        $pdo = $this->createMock(PDO::class);
+        $pdo->expects($this->exactly(5))->method('query')->willReturnCallback(function (string $sql) use ($fixture) {
+            if (str_contains($sql, 'FROM radacct')) {
+                $exception = new PDOException('Synthetic required column access denied');
+                $exception->errorInfo = ['42000', 1143];
+                throw $exception;
+            }
+            return $fixture->query($sql);
+        });
+
+        $this->expectException(AaaInventoryException::class);
+        $this->expectExceptionMessage('Koneksi atau pembacaan backend gagal. Periksa akses, TLS dan schema.');
+        $this->radiusReader($pdo)->read($this->backend('freeradius'));
+    }
+
     public function test_radius_accounting_rejects_a_fetch_error_after_valid_rows(): void
     {
         config(['aaa.endpoints.radius.accounting' => true]);
