@@ -206,6 +206,13 @@ class RoleResource extends Resource implements HasShieldPermissions
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'role', ['id', 'name', 'guard_name', 'permissions_count', 'updated_at'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('name')
                     ->badge()

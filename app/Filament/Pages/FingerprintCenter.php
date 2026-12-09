@@ -47,6 +47,10 @@ class FingerprintCenter extends FingerprintBasePage implements HasTable
         $freshness = FingerprintHealth::freshnessMinutes($settings);
         return $table
             ->query(FingerprintFleetService::devices()->with(['fingerprintSnapshot', 'ip', 'managementInterface.ipAddress', 'ownerUnit']))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'fingerprintcenter', ['id', 'nama', 'ownerUnit.nama', 'ip.nama', 'managementInterface.ipAddress.nama', 'fingerprintSnapshot.protocol_checked_at', 'fingerprintSnapshot.time_drift_seconds', 'fingerprintSnapshot.clock_checked_at', 'fingerprintSnapshot.users_synced_at', 'fingerprintSnapshot.attendance_synced_at', 'auto_reboot_enabled'],
+                fn (): bool => static::canAccess(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('nama')->label('Perangkat')->searchable()->sortable(),
                 Tables\Columns\TextColumn::make('ownerUnit.nama')->label('Unit')->placeholder('—')->sortable(),

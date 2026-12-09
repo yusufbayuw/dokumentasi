@@ -107,6 +107,10 @@ class NetworkQuality extends Page implements HasTable
     {
         return $table
             ->query(NetworkQualityMeasurement::query())
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networkquality', ['checked_at', 'target_name', 'probeLocation.name', 'isp_name', 'probe_type', 'address', 'status', 'quality', 'latency_ms', 'packet_loss_pct', 'rtt_variation_ms', 'error_code'],
+                fn (): bool => static::canAccess(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('checked_at')
                     ->label('Waktu')->dateTime('d/m/Y H:i:s')->sortable(),

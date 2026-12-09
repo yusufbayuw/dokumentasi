@@ -64,6 +64,10 @@ class UserResource extends Resource
     {
         $userAuth = auth()->user();
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'user', ['id', 'name', 'email', 'username', 'is_active', 'last_login_at', 'is_can_choose', 'created_at', 'updated_at'],
+                fn (): bool => static::canViewAny() && auth()->user()?->hasRole('super_admin') === true,
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('id')
                     ->label('ID')

@@ -20,8 +20,16 @@ use Throwable;
  */
 class AaaInventoryReader
 {
-    public const MAX_ROWS = 5000;
-    public const MAX_BYTES = 4 * 1024 * 1024;
+    public static function maxRows(): int
+    {
+        return (int) config('aaa.inventory_max_rows');
+    }
+
+    public static function maxBytes(): int
+    {
+        return (int) config('aaa.inventory_max_bytes');
+    }
+
     public const UM_DETAILS = [
         'um_user'=>['shared-users'],
         'um_group'=>['outer-auths','inner-auths'],
@@ -125,7 +133,7 @@ class AaaInventoryReader
                 while (! $stream->eof()) {
                     $chunk = $stream->read(8192);
                     $body .= $chunk;
-                    if (strlen($body) > self::MAX_BYTES || microtime(true) > $deadline || ($chunk === '' && ! $stream->eof())) {
+                    if (strlen($body) > self::maxBytes() || microtime(true) > $deadline || ($chunk === '' && ! $stream->eof())) {
                         throw new AaaInventoryException('Respons RouterOS terlalu besar atau pembacaan tidak lengkap.');
                     }
                 }
@@ -133,7 +141,7 @@ class AaaInventoryReader
                 $stream->close();
             }
             $records = json_decode($body, true, 32, JSON_THROW_ON_ERROR);
-            if (! is_array($records) || ! array_is_list($records) || count($records) > self::MAX_ROWS
+            if (! is_array($records) || ! array_is_list($records) || count($records) > self::maxRows()
                 || ($isSession && ! str_starts_with(ltrim($body), '['))) {
                 throw new AaaInventoryException('Daftar RouterOS tidak valid atau melampaui batas inventaris.');
             }
@@ -181,27 +189,7 @@ class AaaInventoryReader
 
     protected function openSql(array $endpoint, string $username, #[\SensitiveParameter] string $password): PDO
     {
-        if (! extension_loaded('pdo_mysql')) {
-            throw new AaaInventoryException('Ekstensi pdo_mysql belum aktif pada worker.');
-        }
-        $options = [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT=>3,
-            PDO::ATTR_EMULATE_PREPARES=>false, PDO::MYSQL_ATTR_MULTI_STATEMENTS=>false];
-        if (isset($endpoint['socket'])) {
-            $dsn = 'mysql:unix_socket='.$endpoint['socket'].';dbname='.$endpoint['database'].';charset=utf8mb4';
-        } else {
-            $dsn = 'mysql:host='.$endpoint['host'].';port='.$endpoint['port'].';dbname='.$endpoint['database'].';charset=utf8mb4';
-            $options[PDO::MYSQL_ATTR_SSL_CA] = $endpoint['ca'];
-            $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
-        }
-        $pdo = new PDO($dsn, $username, $password, $options);
-        if (! isset($endpoint['socket'])) {
-            // A TCP client must not silently negotiate a plaintext session.
-            $status = $pdo->query("SHOW SESSION STATUS LIKE 'Ssl_cipher'")->fetch(PDO::FETCH_NUM);
-            if (! is_array($status) || ! is_string($status[1] ?? null) || $status[1] === '') {
-                throw new AaaInventoryException('Koneksi SQL TCP tidak menggunakan TLS.');
-            }
-        }
-        return $pdo;
+        return \App\Support\AaaSqlConnection::open($endpoint, $username, $password);
     }
 
     protected function readSql(PDO $pdo): array
@@ -214,10 +202,10 @@ class AaaInventoryReader
         ];
         $result = [];
         foreach ($queries as $category => $sql) {
-            $statement = $pdo->query($sql.' LIMIT '.(self::MAX_ROWS + 1));
+            $statement = $pdo->query($sql.' LIMIT '.(self::maxRows() + 1));
             $count = 0;
             while ($row = $statement->fetch(PDO::FETCH_ASSOC)) {
-                if (++$count > self::MAX_ROWS) {
+                if (++$count > self::maxRows()) {
                     throw new AaaInventoryException('Inventaris FreeRADIUS melebihi batas; snapshot lama dipertahankan.');
                 }
                 $profile = $row['profile'] ?? null;
@@ -230,7 +218,7 @@ class AaaInventoryReader
 
     private function readAccounting(PDO $pdo): array
     {
-        $from = ' FROM radacct WHERE acctstoptime IS NULL LIMIT '.(self::MAX_ROWS + 1);
+        $from = ' FROM radacct WHERE acctstoptime IS NULL LIMIT '.(self::maxRows() + 1);
         try {
             $statement = $pdo->query('SELECT radacctid, username, acctupdatetime, groupname'.$from);
         } catch (PDOException $e) {
@@ -245,7 +233,7 @@ class AaaInventoryReader
         // Validate the wall-clock value without converting the source time.
         $timezone = new DateTimeZone('UTC');
         while (($row = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
-            if (count($result) >= self::MAX_ROWS) {
+            if (count($result) >= self::maxRows()) {
                 throw new AaaInventoryException('Accounting FreeRADIUS melebihi batas; snapshot lama dipertahankan.');
             }
             $id = $row['radacctid'] ?? null;

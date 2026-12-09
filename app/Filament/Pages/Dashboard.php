@@ -10,13 +10,31 @@ use Filament\Widgets\AccountWidget;
 
 class Dashboard extends \Filament\Pages\Dashboard
 {
-    protected static ?string $title = 'Dokumentasi ICT YTB';
+    public function getTitle(): string
+    {
+        return (string) config('app.name');
+    }
 
     protected static ?string $navigationLabel = 'Dashboard';
 
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('exportOperationalXlsx')->label('Ekspor XLSX')->icon('heroicon-o-arrow-down-tray')
+                ->visible(fn (): bool => OperationalPeriodSummary::canView())
+                ->action(function () {
+                    abort_unless(OperationalPeriodSummary::canView(), 403);
+                    $report = app(OperationalPeriodSummary::class)->report();
+                    $rows = [];
+                    foreach ($report['rows'] as $metric) {
+                        foreach ($report['periods'] as $i => $period) {
+                            $rows[] = [$metric['label'], $period['label'], $period['from'], $period['until'],
+                                $metric['cells'][$i]['value'], $metric['cells'][$i]['detail'], $metric['note']];
+                        }
+                    }
+                    return \App\Support\MenuXlsx::downloadRows('ringkasan-operasional',
+                        ['Indikator','Periode','Mulai','Sampai','Nilai','Detail','Catatan'], $rows);
+                }),
             Action::make('operationalReport')
                 ->label('Ringkasan laporan')
                 ->icon('heroicon-o-document-chart-bar')

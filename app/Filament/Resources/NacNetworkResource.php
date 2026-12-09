@@ -49,7 +49,14 @@ class NacNetworkResource extends Resource
 
     public static function table(Table $table): Table
     {
-        return $table->columns([
+        return $table->headerActions(\App\Support\MenuXlsx::actions(
+                'nacnetwork', ['id', 'name', 'ssid', 'enabled'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
+            ->columns([
             Tables\Columns\TextColumn::make('name')->searchable(),
             Tables\Columns\TextColumn::make('ssid')->searchable(),
             Tables\Columns\IconColumn::make('enabled')->label('Aktif')->boolean(),

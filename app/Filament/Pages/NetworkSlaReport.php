@@ -40,6 +40,10 @@ class NetworkSlaReport extends Page implements HasTable
     {
         return $table
             ->query(NetworkSlaDaily::query()->with(['device', 'target']))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networkslareport', ['report_date', 'monitor_key', 'device.nama', 'target.name', 'total_samples', 'up_samples', 'down_samples', 'error_samples', 'observed_availability_pct', 'degraded_samples', 'bad_samples'],
+                fn (): bool => static::canAccess(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('report_date')
                     ->label('Tanggal')->date('d/m/Y')->sortable(),

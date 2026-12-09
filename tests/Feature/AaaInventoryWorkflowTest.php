@@ -80,6 +80,218 @@ class AaaInventoryWorkflowTest extends TestCase
         return $mock;
     }
 
+    public function test_freeradius_crud_reuses_writer_and_is_hidden_until_explicitly_enabled(): void
+    {
+        config(['aaa.endpoints.radius'=>['type'=>'freeradius','database'=>'radius','socket'=>'/tmp/radius-test.sock','write'=>true,'network_only'=>true]]);
+        $backend = app(AaaInventoryService::class)->save($this->admin, [
+            'name'=>'Radius test','mode'=>'freeradius','endpoint_key'=>'radius','username'=>'read-user',
+            'new_password'=>'synthetic-reader-secret','enabled'=>true,
+        ]);
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        $this->assertFalse(\App\Support\AaaFreeRadiusPolicy::configured($backend, $this->admin));
+        Livewire::test(AaaFreeRadius::class)->assertActionHidden('createRadiusUser')->assertActionHidden('createRadiusGroup');
+        config(['aaa.freeradius_write_enabled'=>true]);
+        app(AaaLocalChangeService::class)->configureWriter($this->admin, $backend->id, [
+            'username'=>'write-user','new_password'=>'synthetic-writer-secret','enabled'=>true,
+        ]);
+        $backend->forceFill(['last_status'=>'success','last_success_at'=>now()])->save();
+        $entry = AaaInventoryEntry::findOrFail($this->localEntry($backend, 'alice', 'radius_user', null, null));
+        $membership = AaaInventoryEntry::findOrFail($this->localEntry($backend, 'alice', 'radius_membership', 'staff', null, 'membership'));
+        $page = Livewire::test(AaaFreeRadius::class);
+        $page->assertActionVisible('createRadiusUser')->assertActionVisible('createRadiusGroup')
+            ->assertTableActionVisible('editRadius', $entry)
+            ->assertTableActionVisible('resetRadiusPassword', $entry)
+            ->assertTableActionHidden('editRadius', $membership)
+            ->call('mountTableAction', 'resetRadiusPassword')->assertOk()->assertSet('mountedTableActions', []);
+        $this->assertNotSame('synthetic-writer-secret', DB::table('aaa_local_writers')->where('aaa_backend_id',$backend->id)->value('password'));
+        config(['aaa.endpoints.radius.network_only'=>false]);
+        Livewire::test(AaaFreeRadius::class)->assertActionHidden('createRadiusUser')->assertTableActionHidden('editRadius',$entry);
+        $this->actingAs(User::findOrFail(2));
+        Livewire::test(AaaFreeRadius::class)->assertForbidden();
+    }
+
+    public function test_backend_and_history_menus_have_xlsx_without_importing_logs(): void
+    {
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        config(['livewire.temporary_file_upload.disk'=>'local']);
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $page = Livewire::test(AaaBackendConnections::class);
+        $page->assertTableActionVisible('menuExportXlsx')->assertTableActionVisible('menuImportXlsx')
+            ->callTableAction('menuTemplateXlsx')->assertFileDownloaded('template-aaa-backends.xlsx');
+        $book = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $sheet = $book->getActiveSheet();
+        foreach ([
+            ['name','device_id','mode','endpoint_key','username','new_password'],
+            ['Imported router',null,'mikrotik_local','router','reader-imported','synthetic-backend-only'],
+        ] as $r=>$row) {
+            foreach ($row as $c=>$value) {
+                if ($value !== null) {
+                    $sheet->setCellValueExplicit([$c+1,$r+1],$value,\PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+                }
+            }
+        }
+        $path = tempnam(sys_get_temp_dir(),'aaa-backend-upload-');
+        try {
+            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
+            $book->disconnectWorksheets();
+            $file = \Illuminate\Http\UploadedFile::fake()->createWithContent('fixture.xlsx',file_get_contents($path));
+            $page->mountTableAction('menuImportXlsx')->set('mountedTableActionsData.0.file',[$file])
+                ->callMountedTableAction()->assertHasNoTableActionErrors();
+            $backend = AaaBackend::query()->sole();
+            $this->assertFalse($backend->enabled);
+            $this->assertNull($backend->auto_refresh_by);
+            $this->assertSame('synthetic-backend-only',$backend->password);
+            $this->assertNotSame('synthetic-backend-only',DB::table('aaa_backends')->value('password'));
+            $this->assertSame([],\Illuminate\Support\Facades\Storage::disk('local')->allFiles('livewire-tmp'));
+            $page->callTableAction('menuExportXlsx')->assertFileDownloaded('aaa-backends.xlsx');
+        } finally {
+            unlink($path);
+        }
+        foreach ([\App\Filament\Pages\AaaRefreshHistory::class=>'aaarefreshhistory.xlsx',
+            \App\Filament\Pages\AaaLocalChangeHistory::class=>'aaalocalchangehistory.xlsx'] as $class=>$filename) {
+            Livewire::test($class)->assertTableActionVisible('menuExportXlsx')->assertTableActionDoesNotExist('menuImportXlsx')
+                ->callTableAction('menuExportXlsx')->assertFileDownloaded($filename);
+        }
+    }
+
+    public function test_xlsx_actions_all_modes_and_read_only_access(): void
+    {
+        $local = $this->localBackend();
+        $um = $this->umBackend();
+        config(['aaa.endpoints.radius'=>['type'=>'freeradius','database'=>'radius','socket'=>'/tmp/radius-test.sock','write'=>true,'network_only'=>true]]);
+        $radius = app(AaaInventoryService::class)->save($this->admin, [
+            'name'=>'Radius test','mode'=>'freeradius','endpoint_key'=>'radius','username'=>'read-user',
+            'new_password'=>'synthetic-reader-secret','enabled'=>true,
+        ]);
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        config(['livewire.temporary_file_upload.disk'=>'local']);
+        Livewire::test(AaaMikrotikLocal::class)->assertActionVisible('importXlsx')->assertActionVisible('exportXlsx');
+        Livewire::test(AaaUserManager::class)->assertActionVisible('importXlsx')->assertActionVisible('templateXlsx');
+        Livewire::test(AaaFreeRadius::class)->assertActionHidden('importXlsx')->assertActionVisible('exportXlsx')
+            ->callAction('templateXlsx', ['category'=>'radius_user'])->assertFileDownloaded('template-radius_user.xlsx');
+        $entry = $this->localEntry($radius, '=1+1','radius_user',null,null);
+        Livewire::test(AaaFreeRadius::class)->callAction('exportXlsx')->assertFileDownloaded('aaa-freeradius.xlsx');
+        $query = AaaInventoryEntry::query()->whereKey($entry)->with('backend');
+        $raw = \Maatwebsite\Excel\Facades\Excel::raw(new \App\Exports\AaaInventoryExport($query), \Maatwebsite\Excel\Excel::XLSX);
+        $path = tempnam(sys_get_temp_dir(), 'aaa-export-test-');
+        try {
+            file_put_contents($path, $raw);
+            $book = (new \PhpOffice\PhpSpreadsheet\Reader\Xlsx())->load($path);
+            $this->assertSame('=1+1', $book->getActiveSheet()->getCell('D2')->getValue());
+            $this->assertSame('s', $book->getActiveSheet()->getCell('D2')->getDataType());
+            $this->assertStringNotContainsString('synthetic-reader-secret', json_encode($book->getActiveSheet()->toArray()));
+            $book->disconnectWorksheets();
+        } finally {
+            unlink($path);
+        }
+        config(['livewire.temporary_file_upload.disk'=>'public']);
+        Livewire::test(AaaMikrotikLocal::class)->assertActionHidden('importXlsx')->assertActionVisible('exportXlsx');
+    }
+
+    public function test_xlsx_upload_through_filament_queues_rows_and_removes_temporary_file(): void
+    {
+        $backend = $this->localBackend();
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        config(['livewire.temporary_file_upload.disk'=>'local']);
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $book = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $sheet = $book->getActiveSheet();
+        $sheet->fromArray([
+            ['name','profile','new_password'],
+            ['ytb-aaa-imported','staff','synthetic-password-only'],
+        ]);
+        $path = tempnam(sys_get_temp_dir(),'aaa-upload-fixture-');
+        try {
+            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
+            $book->disconnectWorksheets();
+            $file = \Illuminate\Http\UploadedFile::fake()->createWithContent('fixture.xlsx',file_get_contents($path));
+            $page = Livewire::test(AaaMikrotikLocal::class)->mountAction('importXlsx')
+                ->setActionData(['backend_id'=>$backend->id,'category'=>'hotspot_user'])
+                ->set('mountedActionsData.0.file',[$file])
+                ->callMountedAction()->assertHasNoActionErrors();
+            $this->assertSame('ytb-aaa-imported',AaaLocalChange::query()->sole()->target_name);
+            $this->assertSame(1,DB::table('jobs')->count());
+            $this->assertSame([], \Illuminate\Support\Facades\Storage::disk('local')->allFiles('livewire-tmp'));
+        } finally {
+            unlink($path);
+        }
+    }
+
+    public function test_xlsx_router_batch_chains_only_after_verified_write_and_refreshes_once(): void
+    {
+        $backend = $this->localBackend();
+        $service = app(AaaLocalChangeService::class);
+        $ids = $service->importCreates($this->admin, $backend->id, 'hotspot_user', [
+            ['name'=>'ytb-aaa-one','profile'=>'staff','new_password'=>'synthetic-password-one'],
+            ['name'=>'ytb-aaa-two','profile'=>'staff','new_password'=>'synthetic-password-two'],
+        ]);
+        $this->assertCount(2,$ids);
+        $this->assertSame(1,DB::table('jobs')->count());
+        $this->assertStringNotContainsString('synthetic-password', json_encode(DB::table('jobs')->get()));
+        $adapter = Mockery::mock(AaaRouterLocalWriter::class);
+        $adapter->shouldReceive('apply')->twice()->andReturnUsing(function ($b,$w,$c,$o,$p,$secret,$send) {
+            $this->assertSame('create',$o);
+            $this->assertStringStartsWith('synthetic-password-', $secret);
+            $send();
+            return 'acknowledged';
+        });
+        $service->execute($ids[0],$adapter);
+        $this->assertSame('acknowledged', AaaLocalChange::find($ids[0])->status);
+        $this->assertSame('queued', AaaLocalChange::find($ids[1])->status);
+        $this->assertSame(2,DB::table('jobs')->count());
+        $service->execute($ids[1],$adapter);
+        $service->execute($ids[1],$adapter);
+        $this->assertSame('acknowledged',AaaLocalChange::find($ids[1])->status);
+        $this->assertSame(0,AaaLocalChange::query()->whereNotNull('secret')->count());
+        $this->assertSame(1,DB::table('aaa_inventory_runs')->where('aaa_backend_id',$backend->id)->count());
+    }
+
+    public function test_xlsx_router_batch_rejects_invalid_file_atomically_and_stops_after_uncertainty(): void
+    {
+        $backend = $this->localBackend();
+        $service = app(AaaLocalChangeService::class);
+        $one = ['name'=>'ytb-aaa-one','profile'=>'staff','new_password'=>'synthetic-password-one'];
+        $two = ['name'=>'ytb-aaa-two','profile'=>'staff','new_password'=>'synthetic-password-two'];
+        try {
+            $service->importCreates($this->admin,$backend->id,'hotspot_user',[$one,array_replace($two,['profile'=>'unapproved'])]);
+            $this->fail('Invalid row must roll back the entire enqueue.');
+        } catch (AaaInventoryException) {
+            $this->assertSame(0,AaaLocalChange::query()->count());
+            $this->assertSame(0,DB::table('jobs')->count());
+        }
+        $ids = $service->importCreates($this->admin,$backend->id,'hotspot_user',[$one,$two]);
+        $adapter = Mockery::mock(AaaRouterLocalWriter::class);
+        $adapter->shouldReceive('apply')->once()->andReturnUsing(function ($b,$w,$c,$o,$p,$secret,$send) {
+            $send();
+            throw new AaaInventoryException('Unconfirmed.');
+        });
+        $service->execute($ids[0],$adapter);
+        $service->execute($ids[1],$adapter);
+        $this->assertSame('uncertain',AaaLocalChange::find($ids[0])->status);
+        $this->assertSame('cancelled',AaaLocalChange::find($ids[1])->status);
+        $this->assertSame(0,AaaLocalChange::query()->whereNotNull('secret')->count());
+        $this->assertSame(1,DB::table('jobs')->count());
+    }
+
+    public function test_xlsx_user_manager_import_uses_existing_assignment_policy(): void
+    {
+        $backend = $this->umBackend();
+        $id = $this->umEntry($backend,'um_user','staff-existing','staff-eap',true);
+        $ids = app(AaaLocalChangeService::class)->importCreates($this->admin,$backend->id,'um_assignment',[
+            ['name'=>'staff-existing','profile'=>'ytb-um-plan'],
+        ]);
+        $change = AaaLocalChange::findOrFail($ids[0]);
+        $this->assertSame('assign_profile',$change->operation);
+        $this->assertSame('um_user',$change->category);
+        $this->assertSame('ytb-um-plan',$change->payload['profile']);
+        $this->assertSame(AaaInventoryEntry::find($id)->external_key,$change->payload['expected_key']);
+        $this->assertNull($change->secret);
+    }
+
     public function test_all_three_pages_are_disabled_by_default_and_protected_by_role(): void
     {
         $pages = [AaaBackendConnections::class,AaaMikrotikLocal::class,AaaUserManager::class,AaaFreeRadius::class];
@@ -246,6 +458,44 @@ class AaaInventoryWorkflowTest extends TestCase
             'username' => $backend->username, 'new_password' => null,
             'enabled' => $enabled, 'auto_refresh' => $autoRefresh,
         ], $backend->id);
+    }
+
+    public function test_configured_aaa_age_refresh_and_provisioning_limits_are_enforced(): void
+    {
+        config(['aaa.snapshot_max_age_minutes'=>10, 'aaa.auto_refresh_minutes'=>5,
+            'aaa.provisioning_expiry_minutes'=>3, 'cmdb.xlsx.max_rows'=>1,
+            'aaa.inventory_max_rows'=>100, 'aaa.inventory_max_bytes'=>1024*1024]);
+        $this->travelTo(now()->setDate(2026,12,8)->setTime(12,0));
+        $backend = $this->setAutoRefresh($this->localBackend(), true, true);
+        $service = app(AaaInventoryService::class);
+        $this->assertSame(1, $service->schedule());
+        $run = DB::table('aaa_inventory_runs')->sole();
+        $this->assertTrue($service->execute($run->id,$this->reader([])));
+        $backend->refresh();
+        $this->assertTrue(AaaLocalChangeService::fresh($backend));
+        $this->travel(4)->minutes();
+        $this->assertSame(0,$service->schedule());
+        $this->travel(1)->minutes();
+        $this->assertSame(1,$service->schedule());
+        $this->assertSame(100,AaaInventoryReader::maxRows());
+        $this->assertSame(1024*1024,AaaInventoryReader::maxBytes());
+        $second = DB::table('aaa_inventory_runs')->orderByDesc('id')->first();
+        $this->assertTrue($service->execute($second->id,$this->reader([])));
+        $backend->refresh();
+        $row = ['name'=>'ytb-aaa-one','profile'=>'staff','new_password'=>'synthetic-password-one'];
+        try {
+            app(AaaLocalChangeService::class)->importCreates($this->admin,$backend->id,'hotspot_user',[$row,array_replace($row,['name'=>'ytb-aaa-two'])]);
+            $this->fail('Configured import limit must be enforced in the service.');
+        } catch (AaaInventoryException $e) {
+            $this->assertStringContainsString('1–1 baris',$e->getMessage());
+            $this->assertSame(0,AaaLocalChange::count());
+        }
+        $id = app(AaaLocalChangeService::class)->importCreates($this->admin,$backend->id,'hotspot_user',[$row])[0];
+        $this->assertEquals(now()->addMinutes(3),AaaLocalChange::findOrFail($id)->expires_at);
+        $this->travel(11)->minutes();
+        $this->assertFalse(AaaLocalChangeService::fresh($backend));
+        AaaLocalChangeService::expire();
+        $this->assertNull(AaaLocalChange::findOrFail($id)->secret);
     }
 
     public function test_scheduled_read_only_refresh_is_opt_in_and_reuses_manual_queue(): void
@@ -445,8 +695,8 @@ class AaaInventoryWorkflowTest extends TestCase
             Http::response([['.id'=>'*P', 'user'=>'wrong-field']], 200),
             Http::response([['.id'=>'invalid', 'name'=>'snapshot-ppp']], 200),
             Http::response(array_map(fn ($id) => ['.id'=>'*'.$id, 'name'=>'snapshot-ppp'],
-                range(1, AaaInventoryReader::MAX_ROWS + 1)), 200),
-            Http::response(str_repeat(' ', AaaInventoryReader::MAX_BYTES).'[{".id":"*P","name":"snapshot-ppp"}]', 200),
+                range(1, AaaInventoryReader::maxRows() + 1)), 200),
+            Http::response(str_repeat(' ', AaaInventoryReader::maxBytes()).'[{".id":"*P","name":"snapshot-ppp"}]', 200),
         ] as $failure) {
             $ppp = $failure;
             $refresh('failed');

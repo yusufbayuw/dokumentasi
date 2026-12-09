@@ -29,7 +29,11 @@ class FingerprintHistory extends FingerprintBasePage implements HasTable
             'items as error_count' => fn ($q) => $q->whereIn('status', ['failed', 'timeout', 'uncertain']),
             'items as skipped_count' => fn ($q) => $q->where('status', 'skipped'),
             'items as retryable_count' => fn ($q) => $q->whereIn('status', FingerprintFleetService::RETRYABLE),
-        ]))->columns([
+        ]))->headerActions(\App\Support\MenuXlsx::actions(
+                'fingerprinthistory', ['id', 'created_at', 'operation', 'source', 'actor.name', 'total_count', 'active_count', 'success_count', 'sent_count', 'error_count', 'skipped_count'],
+                fn (): bool => static::canAccess(),
+            ))
+            ->columns([
             Tables\Columns\TextColumn::make('id')->label('Run')->sortable(),
             Tables\Columns\TextColumn::make('created_at')->label('Waktu')->dateTime('d/m/Y H:i:s')->sortable(),
             Tables\Columns\TextColumn::make('operation')->label('Operasi')->formatStateUsing(fn ($state) => FingerprintFleetService::OPERATIONS[$state] ?? $state)->badge(),

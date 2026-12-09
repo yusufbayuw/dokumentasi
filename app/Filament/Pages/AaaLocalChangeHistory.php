@@ -24,7 +24,11 @@ class AaaLocalChangeHistory extends AaaBasePage implements HasTable
         abort_unless(static::canAccess(),403);
         return $table->query(AaaLocalChange::query()->select([
             'id','aaa_backend_id','requested_by','category','operation','target_name','status','message','created_at','updated_at',
-        ])->with(['backend:id,name,mode','actor:id,name']))->columns([
+        ])->with(['backend:id,name,mode','actor:id,name']))->headerActions(\App\Support\MenuXlsx::actions(
+                'aaalocalchangehistory', ['id', 'backend.name', 'backend.mode', 'target_name', 'category', 'operation', 'actor.name', 'status', 'message', 'created_at', 'updated_at'],
+                fn (): bool => static::canAccess(),
+            ))
+            ->columns([
             Tables\Columns\TextColumn::make('id')->label('Change')->sortable(),
             Tables\Columns\TextColumn::make('backend.name')->label('Backend')->searchable(),
             Tables\Columns\TextColumn::make('backend.mode')->label('Mode')->badge()->formatStateUsing(fn($state)=>\App\Models\AaaBackend::MODES[$state]??$state),

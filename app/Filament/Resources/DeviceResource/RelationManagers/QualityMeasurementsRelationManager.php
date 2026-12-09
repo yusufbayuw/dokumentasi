@@ -26,7 +26,10 @@ class QualityMeasurementsRelationManager extends RelationManager
             ])
             ->defaultSort('checked_at', 'desc')
             ->paginated([10, 25, 50])
-            ->headerActions([])
+            ->headerActions([...\App\Support\MenuXlsx::actions(
+                    'device-qualitymeasurements', ['checked_at', 'quality', 'latency_ms', 'packet_loss_pct', 'rtt_variation_ms'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                )])
             ->actions([])
             ->bulkActions([]);
     }

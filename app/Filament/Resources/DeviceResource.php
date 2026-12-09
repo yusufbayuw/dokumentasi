@@ -170,7 +170,7 @@ class DeviceResource extends Resource
                             ->inline(false),
                         Forms\Components\Toggle::make('auto_reboot_enabled')
                             ->label('Reboot Otomatis (Opt-in)')
-                            ->helperText('Khusus fingerprint. Default pukul 03:00 WIB; jadwal kustom di Infrastruktur → Fingerprint.')
+                            ->helperText('Khusus fingerprint. Default pukul '.config('cmdb.fingerprint.legacy_reboot_time').' ('.config('app.timezone').'); jadwal kustom di Infrastruktur → Fingerprint.')
                             ->default(false)
                             ->inline(false),
                     ]),
@@ -180,6 +180,10 @@ class DeviceResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'device', ['id', 'asset_code', 'nama', 'type_device_id', 'type.nama', 'ip_address_id', 'ip.nama', 'managementInterface.ipAddress.nama', 'ruangan_id', 'ruangan.nama', 'owner_unit_id', 'lifecycle_status', 'criticality', 'monitoring_status', 'last_checked_at', 'last_latency_ms', 'last_seen_at', 'warranty_until', 'created_at', 'updated_at'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('id')
                     ->toggleable(isToggledHiddenByDefault: true),

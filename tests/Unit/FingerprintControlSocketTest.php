@@ -6,7 +6,7 @@ use App\Support\FingerprintControlClient;
 use App\Support\FingerprintCommKey;
 use App\Support\FingerprintProtocolException;
 use DateTimeImmutable;
-use PHPUnit\Framework\TestCase;
+use Tests\TestCase;
 use Rats\Zkteco\Lib\Helper\Util;
 use RuntimeException;
 

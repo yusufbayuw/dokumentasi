@@ -49,6 +49,10 @@ class TopologyResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'topology', ['id', 'device_id', 'device.nama', 'device.ip.nama', 'keterangan', 'title', 'parent_id', 'order', 'created_at', 'updated_at'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('id')
                     ->sortable()

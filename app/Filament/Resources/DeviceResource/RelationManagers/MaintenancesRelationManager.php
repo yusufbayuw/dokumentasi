@@ -132,6 +132,17 @@ class MaintenancesRelationManager extends RelationManager
                     ->toggleable(),
             ])
             ->headerActions([
+                ...\App\Support\MenuXlsx::actions(
+                    'device-maintenances', ['id', 'performed_at', 'maintenance_type', 'status', 'performed_by', 'vendor', 'next_due_at', 'cost', 'description', 'result'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                    fn (): bool => ! $this->isReadOnly() && $this->canCreate()
+                        && \App\Support\MenuResourceImport::allowed(\App\Filament\Resources\DeviceMaintenanceResource::class),
+                    array_values(array_diff(\App\Support\MenuResourceImport::fields(\App\Filament\Resources\DeviceMaintenanceResource::class), ['device_id'])),
+                    fn (array $rows) => \App\Support\MenuResourceImport::create(
+                        \App\Filament\Resources\DeviceMaintenanceResource::class,
+                        array_map(fn ($row) => $row + ['device_id'=>$this->getOwnerRecord()->getKey()], $rows),
+                    ),
+                ),
                 Tables\Actions\CreateAction::make()
                     ->mutateFormDataUsing(function (array $data): array {
                         $data['created_by'] = auth()->id();

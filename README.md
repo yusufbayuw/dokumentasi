@@ -38,6 +38,10 @@ DeviceInterface ───── DeviceConnection ───── DeviceInterface
 - Reboot fingerprint manual/terjadwal melalui queue
 - Role dan permission melalui Filament Shield
 
+## Konfigurasi instalasi
+
+Identitas, zona waktu, klasifikasi fingerprint, aktivasi modul dan tuning XLSX/AAA/monitoring dapat diatur melalui Administrator → Pengaturan. Nilai database mengalahkan default .env dalam batas keamanan server. Lihat [docs/CONFIGURATION.md](docs/CONFIGURATION.md) dan .env.example. Default tetap kompatibel dengan instalasi sebelumnya.
+
 ## Persyaratan Production
 
 - PHP 8.2+ (PHP 8.4 direkomendasikan untuk instalasi baru)
@@ -90,7 +94,7 @@ Scheduler server wajib berjalan setiap menit:
 * * * * * cd /path/to/dokumentasi && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-Scheduler aplikasi dispatch monitoring tiap 5 menit dan hanya me-reboot fingerprint dengan `auto_reboot_enabled = true` pada pukul 03:00. Tidak ada lagi reboot otomatis global.
+Scheduler aplikasi dispatch monitoring sesuai CMDB_MONITORING_SCHEDULE_MINUTES (default 5 menit) dan hanya me-reboot fingerprint dengan `auto_reboot_enabled = true` sesuai jadwal legacy (default 03:00) atau jadwal kustom yang aktif. Tidak ada lagi reboot otomatis global.
 
 Default `.env.example` menggunakan database queue. **Pisahkan Supervisor ping/monitoring dari Supervisor fingerprint**. Gunakan direktori kerja Laravel yang sama dan user proses web (`www` pada aaPanel):
 
@@ -158,7 +162,7 @@ Pemeriksaan meliputi konflik IP lintas device/interface, booked mismatch, IP di 
 
 ## Backup
 
-Backup operasional harus mencakup database, `storage/public`, `APP_KEY`, dan konfigurasi deployment/Supervisor. Lakukan restore drill berkala; backup yang tidak pernah diuji restore belum dapat dianggap backup operasional.
+Backup operasional harus mencakup database, `storage/public`, `storage/app/branding` (jika menggunakan unggah logo/favicon), `APP_KEY`, dan konfigurasi deployment/Supervisor. Lakukan restore drill berkala; backup yang tidak pernah diuji restore belum dapat dianggap backup operasional.
 
 ## Quality Guard / CI
 

@@ -52,7 +52,7 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                 ->helperText('Tidak mengubah konfigurasi autentikasi pada backend.'),
             Toggle::make('auto_refresh')->label('Refresh otomatis')->default(false)
                 ->visible(fn (Get $get): bool => (bool) $get('enabled'))
-                ->helperText('Baca inventaris setiap 30 menit. Menyimpan pilihan aktif memberi persetujuan dari akun Anda; berhenti jika izin akun dicabut.'),
+                ->helperText('Baca inventaris setiap '.AaaInventoryService::autoRefreshMinutes().' menit. Menyimpan pilihan aktif memberi persetujuan dari akun Anda; berhenti jika izin akun dicabut.'),
             Placeholder::make('read_only')->label('Hak akses')
                 ->content('Gunakan akun RouterOS read/rest-api tanpa write/sensitive atau akun SQL SELECT-only.'),
         ];
@@ -84,6 +84,23 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
         return $table->query(AaaBackend::query()->with(['device','localWriter:aaa_backend_id,username,enabled','autoRefreshActor:id,name,is_active','autoRefreshActor.roles'])->select([
                 'id','device_id','name','mode','endpoint_key','username','enabled','auto_refresh_by','last_status','last_success_at','created_at','updated_at',
             ]))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'aaa-backends', ['id','name','device_id','device.nama','mode','endpoint_key','enabled','last_status','last_success_at'],
+                fn (): bool => static::canAccess(),
+                fn (): bool => static::canAccess(),
+                ['name','device_id','mode','endpoint_key','username','new_password'],
+                function (array $rows): void {
+                    foreach ($rows as $index => $row) {
+                        $data = \App\Support\MenuXlsx::validate($row, [
+                            'name'=>'required|string|max:120','device_id'=>'nullable|integer|exists:devices,id',
+                            'mode'=>'required|in:'.implode(',', array_keys(AaaBackend::MODES)),
+                            'endpoint_key'=>'required|string|max:80','username'=>'required|string|max:191',
+                            'new_password'=>'required|string|max:1024',
+                        ],$index);
+                        app(AaaInventoryService::class)->save(auth()->user(), $data + ['enabled'=>false,'auto_refresh'=>false]);
+                    }
+                },
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Backend')->searchable()->sortable(),
                 Tables\Columns\TextColumn::make('mode')->label('Mode')->badge()->formatStateUsing(fn ($state)=>AaaBackend::MODES[$state] ?? $state),
@@ -91,11 +108,11 @@ class AaaBackendConnections extends AaaBasePage implements HasTable
                 Tables\Columns\TextColumn::make('endpoint_key')->label('Endpoint')->searchable(),
                 Tables\Columns\IconColumn::make('enabled')->label('Aktif')->boolean(),
                 Tables\Columns\TextColumn::make('writer_state')->label('Provisioning')->badge()
-                    ->state(fn (AaaBackend $record)=>! in_array($record->mode,['mikrotik_local','user_manager'],true) ? '—' : (AaaLocalChangeService::policy($record)::configured($record,auth()->user()) && $record->localWriter?->enabled ? 'Aktif' : 'Read-only'))
+                    ->state(fn (AaaBackend $record)=>(AaaLocalChangeService::policy($record)::configured($record,auth()->user()) && $record->localWriter?->enabled && ($record->mode !== 'freeradius' || $record->enabled) ? 'Aktif' : 'Read-only'))
                     ->color(fn ($state)=>$state==='Aktif'?'warning':'gray'),
                 Tables\Columns\TextColumn::make('refresh_schedule')->label('Refresh otomatis')->badge()
                     ->state(fn (AaaBackend $record) => ! $record->enabled || ! $record->auto_refresh_by ? 'Nonaktif'
-                        : (AaaAccess::allowed($record->autoRefreshActor) ? '30 menit (opt-in)' : 'Perlu persetujuan ulang'))
+                        : (AaaAccess::allowed($record->autoRefreshActor) ? AaaInventoryService::autoRefreshMinutes().' menit (opt-in)' : 'Perlu persetujuan ulang'))
                     ->color(fn ($state) => $state === 'Perlu persetujuan ulang' ? 'warning' : 'gray'),
                 Tables\Columns\TextColumn::make('last_status')->label('Refresh terakhir')->badge()->placeholder('Belum diuji')
                     ->color(fn ($state)=>match($state){'success'=>'success','failed'=>'danger','queued','running'=>'info',default=>'gray'}),

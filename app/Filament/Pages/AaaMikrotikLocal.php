@@ -115,6 +115,7 @@ class AaaMikrotikLocal extends AaaInventoryPage
     protected function getHeaderActions(): array
     {
         return [
+            ...parent::getHeaderActions(),
             Action::make('createLocal')->label('Tambah User / Profile')->icon('heroicon-o-plus')
                 ->visible(fn (): bool => static::canAccess() && count(self::backends())>0)
                 ->modalHeading('Tambah akun atau profile lokal')

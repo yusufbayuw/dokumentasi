@@ -41,6 +41,10 @@ class GedungResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'gedung', ['id', 'nama', 'keterangan', 'lantai_count', 'created_at', 'updated_at'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('nama')
                     ->searchable(),

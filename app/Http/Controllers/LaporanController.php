@@ -32,6 +32,6 @@ class LaporanController extends Controller
             ->loadView('laporan.laporan', compact('typeDevices'))
             ->setPaper('a4', 'landscape');
 
-        return $pdf->stream('dokumentasi-ict-ytb.pdf');
+        return $pdf->stream((\Illuminate\Support\Str::slug((string) config('app.name')) ?: 'dokumentasi').'.pdf');
     }
 }

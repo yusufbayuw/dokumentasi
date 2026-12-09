@@ -43,7 +43,10 @@ class MovementsRelationManager extends RelationManager
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->defaultSort('moved_at', 'desc')
-            ->headerActions([])
+            ->headerActions([...\App\Support\MenuXlsx::actions(
+                    'device-movements', ['moved_at', 'movement_type', 'fromRoom.nama', 'toRoom.nama', 'changedBy.name', 'automatic', 'reason'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                )])
             ->actions([])
             ->bulkActions([]);
     }

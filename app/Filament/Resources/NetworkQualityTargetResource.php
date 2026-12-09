@@ -91,14 +91,14 @@ class NetworkQualityTargetResource extends Resource
                         ->visible(fn (Get $get): bool => $get('probe_type') === 'https'),
                     Forms\Components\TextInput::make('interval_minutes')
                         ->label('Interval (menit)')
-                        ->numeric()->minValue(1)->maxValue(60)->required()->default(5),
+                        ->numeric()->minValue(1)->maxValue(60)->required()->default(fn () => min(60, (int) config('network_quality.interval_minutes'))),
                     Forms\Components\TextInput::make('samples')
                         ->label('Jumlah Sampel Ping')
-                        ->numeric()->minValue(2)->maxValue(10)->required()->default(3)
+                        ->numeric()->minValue(2)->maxValue(10)->required()->default(fn () => (int) config('network_quality.samples'))
                         ->visible(fn (Get $get): bool => $get('probe_type') === 'icmp'),
                     Forms\Components\TextInput::make('timeout_seconds')
                         ->label('Timeout (detik)')
-                        ->numeric()->minValue(1)->maxValue(5)->required()->default(2),
+                        ->numeric()->minValue(1)->maxValue(5)->required()->default(fn () => (int) config('network_quality.timeout_seconds')),
                     Forms\Components\Toggle::make('enabled')
                         ->label('Monitoring Aktif')
                         ->default(false)
@@ -110,6 +110,13 @@ class NetworkQualityTargetResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networkqualitytarget', ['id', 'name', 'probe_type', 'address', 'port', 'expected_status', 'interval_minutes', 'samples', 'timeout_seconds', 'enabled'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('name')->label('Nama')->searchable(),
                 Tables\Columns\TextColumn::make('probe_type')->label('Metode')->badge(),

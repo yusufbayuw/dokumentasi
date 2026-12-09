@@ -23,6 +23,10 @@ class DeviceMovementResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'devicemovement', ['moved_at', 'device.nama', 'movement_type', 'fromRoom.nama', 'toRoom.nama', 'changedBy.name', 'automatic', 'reason'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('moved_at')
                     ->label('Waktu')

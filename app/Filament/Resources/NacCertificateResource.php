@@ -52,7 +52,14 @@ class NacCertificateResource extends Resource
 
     public static function table(Table $table): Table
     {
-        return $table->columns([
+        return $table->headerActions(\App\Support\MenuXlsx::actions(
+                'naccertificate', ['id', 'nac_client_id', 'client.label', 'issuer', 'serial_number', 'valid_from', 'valid_until', 'revoked_at'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
+            ->columns([
             Tables\Columns\TextColumn::make('client.label')->label('Client')->searchable(),
             Tables\Columns\TextColumn::make('issuer')->limit(30),
             Tables\Columns\TextColumn::make('serial_number')->searchable(),

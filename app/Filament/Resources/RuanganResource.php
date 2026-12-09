@@ -47,6 +47,10 @@ class RuanganResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'ruangan', ['id', 'nama', 'unit_id', 'unit.nama', 'lantai_id', 'lantai.nama', 'lantai.gedung.nama', 'keterangan', 'device_count', 'created_at', 'updated_at'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('nama')
                     ->label('Ruangan')

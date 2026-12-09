@@ -18,6 +18,10 @@ class RuangansRelationManager extends RelationManager
     {
         return $table
             ->recordTitleAttribute('nama')
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                    'unit-ruangans', ['id', 'nama', 'lantai_id', 'lantai.nama', 'lantai.gedung.nama', 'device_count', 'keterangan'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                ))
             ->columns([
                 Tables\Columns\TextColumn::make('nama')
                     ->label('Ruangan')

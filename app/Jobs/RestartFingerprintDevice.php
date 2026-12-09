@@ -53,7 +53,7 @@ class RestartFingerprintDevice implements ShouldQueue
                 return;
             }
             $fleet->start('reboot', null, 'legacy', [$device->id], false,
-                'legacy-queue:'.$device->id.':'.now('Asia/Jakarta')->format('Ymd'));
+                'legacy-queue:'.$device->id.':'.now(config('app.timezone'))->format('Ymd'));
         } else {
             if (! $actor || ! \App\Services\FingerprintFleetService::allowed($device, $actor, 'reboot', 'individual')
                 || ($this->source === 'bulk' && ! \App\Services\FingerprintFleetService::isAdmin($actor))) {

@@ -52,6 +52,10 @@ class IpAddressResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'ipaddress', ['id', 'nama', 'network_id', 'network.address', 'status', 'booked', 'created_at', 'updated_at'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('id')
                     ->searchable()

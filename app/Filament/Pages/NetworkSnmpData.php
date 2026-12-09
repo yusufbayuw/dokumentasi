@@ -52,6 +52,10 @@ class NetworkSnmpData extends Page implements HasTable
     {
         return $table
             ->query(NetworkSnmpProfile::query()->with(['device.ownerUnit', 'latestSnapshot']))
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'networksnmpdata', ['device.nama', 'device.ownerUnit.nama', 'version', 'enabled', 'latestSnapshot.status', 'latestSnapshot.oid_count', 'latestSnapshot.started_at'],
+                fn (): bool => static::canAccess(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('device.nama')
                     ->label('Perangkat')->searchable()->wrap(),

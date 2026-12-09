@@ -42,6 +42,26 @@ class AgentSafetyTests(unittest.TestCase):
                 "probe_type": "https", "address": url
             }, self.config))
 
+    def test_operator_port_allowlists_are_independent_and_fail_closed(self):
+        self.config["allowed_tcp_ports"] = [9443, True, "22", 70000]
+        self.config["allowed_https_ports"] = [9443]
+        self.assertTrue(agent.approved_target({
+            "probe_type": "tcp", "address": "10.10.1.1", "port": 9443
+        }, self.config))
+        self.assertFalse(agent.approved_target({
+            "probe_type": "tcp", "address": "10.10.1.1", "port": 22
+        }, self.config))
+        self.assertFalse(agent.approved_target({
+            "probe_type": "https", "address": "https://internal.example.org/"
+        }, self.config))
+        self.assertTrue(agent.approved_target({
+            "probe_type": "https", "address": "https://internal.example.org:9443/"
+        }, self.config))
+        self.config["allowed_tcp_ports"] = "9443"
+        self.assertFalse(agent.approved_target({
+            "probe_type": "tcp", "address": "10.10.1.1", "port": 9443
+        }, self.config))
+
     def test_redirect_handler_never_follows_redirects(self):
         no_redirect = agent.NoRedirect()
         self.assertIsNone(

@@ -77,7 +77,7 @@ class ProcessFingerprintFleetItem implements ShouldQueue
         }
         if ($run->operation === 'clock' && $run->source === 'scheduled'
             && str_starts_with((string) $run->schedule_key, 'clock-recovery:')
-            && ! FingerprintFleetService::clockRecoveryEnabled($current, (int) $device->id, now('Asia/Jakarta'))) {
+            && ! FingerprintFleetService::clockRecoveryEnabled($current, (int) $device->id, now(config('app.timezone')))) {
             $this->finish($run, $config, 'skipped', 'Koreksi setelah koneksi pulih dinonaktifkan atau di luar hari yang dipilih.');
             return;
         }

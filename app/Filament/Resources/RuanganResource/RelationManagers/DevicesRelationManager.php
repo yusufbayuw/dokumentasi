@@ -19,6 +19,10 @@ class DevicesRelationManager extends RelationManager
     {
         return $table
             ->recordTitleAttribute('nama')
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                    'ruangan-devices', ['id', 'nama', 'type.nama', 'asset_code', 'ip.nama', 'managementInterface.ipAddress.nama', 'lifecycle_status', 'monitoring_status'],
+                    fn (): bool => static::canViewForRecord($this->getOwnerRecord(), $this->getPageClass()),
+                ))
             ->columns([
                 Tables\Columns\TextColumn::make('nama')
                     ->label('Perangkat')

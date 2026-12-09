@@ -84,6 +84,13 @@ class NetworkResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'network', ['id', 'address', 'netmask_original', 'netmask', 'network', 'broadcast', 'hostMin', 'hostMax', 'hostPerNet', 'created_at', 'updated_at'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('address')
                     ->label('IP Address')

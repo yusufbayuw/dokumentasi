@@ -23,6 +23,10 @@ class ActivityLogResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'activitylog', ['created_at', 'user.name', 'action', 'subject_label', 'description', 'ip_address'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('created_at')
                     ->label('Waktu')

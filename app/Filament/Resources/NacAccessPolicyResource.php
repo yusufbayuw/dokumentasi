@@ -52,7 +52,14 @@ class NacAccessPolicyResource extends Resource
 
     public static function table(Table $table): Table
     {
-        return $table->columns([
+        return $table->headerActions(\App\Support\MenuXlsx::actions(
+                'nacaccesspolicy', ['id', 'nac_network_id', 'network.name', 'name', 'role_name', 'vlan_id', 'priority', 'enabled'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
+            ->columns([
             Tables\Columns\TextColumn::make('network.name')->label('Jaringan'),
             Tables\Columns\TextColumn::make('name')->searchable(),
             Tables\Columns\TextColumn::make('role_name')->label('Role')->placeholder('Semua'),

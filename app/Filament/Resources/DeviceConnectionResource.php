@@ -128,6 +128,13 @@ class DeviceConnectionResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'deviceconnection', ['id', 'source_device_id', 'sourceDevice.nama', 'source_interface_id', 'sourceInterface.name', 'target_device_id', 'targetDevice.nama', 'target_interface_id', 'targetInterface.name', 'connection_type', 'source_port', 'target_port', 'speed', 'vlan', 'is_primary', 'status', 'source', 'label', 'description'],
+                fn (): bool => static::canViewAny(),
+                fn (): bool => \App\Support\MenuResourceImport::allowed(static::class),
+                \App\Support\MenuResourceImport::fields(static::class),
+                fn (array $rows) => \App\Support\MenuResourceImport::create(static::class, $rows),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('sourceDevice.nama')
                     ->label('Sumber / Upstream')

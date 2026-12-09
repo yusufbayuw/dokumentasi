@@ -2,9 +2,8 @@
 
 namespace App\Providers;
 
-use Filament\Support\Assets\Css;
-use Filament\Support\Assets\Js;
-use Filament\Support\Facades\FilamentAsset;
+use App\Support\OperationalSettings;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\ServiceProvider;
 
@@ -15,7 +14,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->singleton(OperationalSettings::class);
     }
 
     /**
@@ -24,5 +23,15 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Model::unguard();
+
+        // Do not bake database values into Laravel config:cache or retain
+        // old settings in a long-lived queue worker.
+        Event::listen(\Illuminate\Queue\Events\JobProcessing::class,
+            fn () => app(OperationalSettings::class)->enter());
+        Event::listen(\Illuminate\Queue\Events\JobProcessed::class,
+            fn () => app(OperationalSettings::class)->leave());
+        Event::listen(\Illuminate\Queue\Events\JobExceptionOccurred::class,
+            fn () => app(OperationalSettings::class)->leave());
+
     }
 }

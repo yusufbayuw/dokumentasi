@@ -36,7 +36,7 @@ final class FingerprintFleetService
         foreach (self::OPERATIONS as $operation => $label) {
             $schedules[$operation] = [
                 'enabled' => false, 'frequency' => in_array($operation, ['connection', 'drift', 'clock']) ? 'interval' : 'daily',
-                'time' => match ($operation) {'reboot' => '03:00', 'clock' => '04:00', 'attendance' => '22:00', 'users' => '23:00', default => '01:00'},
+                'time' => match ($operation) {'reboot' => config('cmdb.fingerprint.legacy_reboot_time'), 'clock' => '04:00', 'attendance' => '22:00', 'users' => '23:00', default => '01:00'},
                 'interval' => in_array($operation, ['connection', 'clock'], true) ? 15 : 60,
                 'days' => [1, 2, 3, 4, 5, 6, 7], 'exclude' => [],
             ];
@@ -92,7 +92,7 @@ final class FingerprintFleetService
 
     public static function devices()
     {
-        return Device::query()->whereHas('type', fn ($q) => $q->whereRaw('LOWER(nama) LIKE ?', ['%finger%']));
+        return Device::query()->whereHas('type', fn ($q) => FingerprintDevice::filterTypes($q));
     }
 
     /** Resolve addresses using the same preference as the actual UDP driver. */
@@ -302,12 +302,12 @@ final class FingerprintFleetService
             return;
         }
         $config = self::settings();
-        $now = now('Asia/Jakarta');
+        $now = now(config('app.timezone'));
         // Mark stranded jobs terminal, but never automatically replay an uncertain reboot.
         $this->expireItems();
-        // Keep the original opt-in reboot at 03:00 unless replaced by an enabled custom reboot schedule.
+        // Keep the original opt-in reboot at the configured time unless replaced by an enabled custom reboot schedule.
         $customReboot = $config['enabled'] && $config['schedules']['reboot']['enabled'];
-        if (! $customReboot && $now->format('H:i') === '03:00') {
+        if (! $customReboot && $now->format('H:i') === config('cmdb.fingerprint.legacy_reboot_time')) {
             $this->schedule('reboot', 'legacy', $now, []);
         }
         if (! $config['enabled']) {
@@ -331,7 +331,7 @@ final class FingerprintFleetService
     /** Called only after an authorized CONNECT replaces a known failed state. */
     public function requestClockRecovery(int $deviceId, int $connectionItemId): void
     {
-        if (! self::clockRecoveryEnabled(self::settings(), $deviceId, now('Asia/Jakarta'))) {
+        if (! self::clockRecoveryEnabled(self::settings(), $deviceId, now(config('app.timezone')))) {
             return;
         }
         try {

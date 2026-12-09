@@ -14,6 +14,36 @@ use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
 
 class Kernel extends ConsoleKernel
 {
+    private function withOperationalSettings(string $command, \Closure $run)
+    {
+        if (! in_array($command, ['schedule:run','schedule:list','dokumentasi:audit'], true)) {
+            return $run();
+        }
+        $this->bootstrap();
+        $settings = $this->app->make(\App\Support\OperationalSettings::class);
+        $settings->enter();
+        $this->app->forgetInstance(Schedule::class);
+        try {
+            return $run();
+        } finally {
+            $settings->leave();
+            $this->app->forgetInstance(Schedule::class);
+        }
+    }
+
+    public function handle($input, $output = null)
+    {
+        return $this->withOperationalSettings((string) $input->getFirstArgument(),
+            fn () => parent::handle($input, $output));
+    }
+
+    public function call($command, array $parameters = [], $outputBuffer = null)
+    {
+        $name = is_string($command) ? explode(' ', trim($command), 2)[0] : '';
+        return $this->withOperationalSettings($name,
+            fn () => parent::call($command, $parameters, $outputBuffer));
+    }
+
     protected function schedule(Schedule $schedule): void
     {
         $schedule->call(fn () => \App\Support\OperationalStatus::recordSchedulerTick())
@@ -27,7 +57,7 @@ class Kernel extends ConsoleKernel
                 ->delete();
         })
             ->name('prune-nac-auth-history')
-            ->dailyAt('02:40')
+            ->dailyAt(config('cmdb.maintenance.prune_nac_at'))
             ->withoutOverlapping(30);
 
         // Local cleanup only, including after provisioning is disabled.
@@ -107,7 +137,7 @@ class Kernel extends ConsoleKernel
             }
         })
             ->name('prune-network-quality')
-            ->dailyAt('02:35')
+            ->dailyAt(config('cmdb.maintenance.prune_network_at'))
             ->withoutOverlapping(30)
             ->when(fn (): bool => (bool) config('network_quality.enabled', false));
 
@@ -126,7 +156,7 @@ class Kernel extends ConsoleKernel
                 ->delete();
         })
             ->name('prune-monitoring-history')
-            ->dailyAt('02:30')
+            ->dailyAt(config('cmdb.maintenance.prune_monitoring_at'))
             ->withoutOverlapping(30);
     }
 

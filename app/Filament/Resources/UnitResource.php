@@ -43,6 +43,10 @@ class UnitResource extends Resource
     public static function table(Table $table): Table
     {
         return $table
+            ->headerActions(\App\Support\MenuXlsx::actions(
+                'unit', ['id', 'nama', 'keterangan', 'ruangan_count', 'created_at', 'updated_at'],
+                fn (): bool => static::canViewAny(),
+            ))
             ->columns([
                 Tables\Columns\TextColumn::make('nama')
                     ->searchable(),
