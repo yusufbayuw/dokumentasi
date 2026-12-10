@@ -8,6 +8,7 @@ export default defineConfig({
                 'resources/css/app.css',
                 'resources/js/app.js',
                 'resources/js/network-topology.js',
+                'resources/js/cctv-live.js',
             ],
             refresh: [
                 ...refreshPaths,

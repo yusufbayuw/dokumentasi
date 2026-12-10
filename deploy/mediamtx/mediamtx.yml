@@ -1,0 +1,34 @@
+# Dedicated instance for Dokumentasi, never expose these listeners externally.
+logLevel: error
+logDestinations: [stdout]
+api: true
+apiAddress: 127.0.0.1:9997
+rtsp: false
+rtmp: false
+webrtc: false
+srt: false
+moq: false
+playback: false
+metrics: false
+pprof: false
+hls: true
+hlsAddress: 127.0.0.1:8888
+hlsVariant: mpegts
+hlsAlwaysRemux: false
+hlsMuxerCloseAfter: 15s
+hlsSegmentCount: 3
+hlsSegmentDuration: 1s
+hlsSegmentMaxSize: 16M
+authMethod: internal
+authInternalUsers:
+  - user: any
+    ips: ["127.0.0.1"]
+    permissions:
+      - action: api
+      - action: read
+        path: "~^cctv-[0-9]+-(sd|hd)-[a-f0-9]{32}$"
+pathDefaults:
+  sourceOnDemand: true
+  sourceOnDemandCloseAfter: 10s
+  record: false
+paths: {}

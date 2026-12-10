@@ -290,6 +290,7 @@ class DeviceResource extends Resource
             ])
             ->actions([
                 Tables\Actions\EditAction::make(),
+                \App\Filament\Actions\CctvActions::group(),
                 Tables\Actions\Action::make('manageFingerprint')
                     ->label('Kelola Fingerprint')
                     ->icon('heroicon-o-finger-print')
@@ -384,6 +385,7 @@ class DeviceResource extends Resource
                 'ip',
                 'managementInterface.ipAddress',
                 'type',
+                'cctvProfile',
             ]);
     }
 
