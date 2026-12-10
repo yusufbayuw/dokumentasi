@@ -91,7 +91,17 @@ final class CctvActions
                     self::run($record, $action, fn () => app(CctvIsapi::class)->operate($record, auth()->user(), $data), 'Perintah diterima kamera; periksa ulang');
                 }),
             Action::make('cctvSnapshot')->label('Snapshot')->icon('heroicon-o-camera')
-                ->visible(self::isEnabled(...))->url(fn (Device $record) => route('cctv.snapshot', ['device' => $record]))->openUrlInNewTab(),
+                ->visible(self::isEnabled(...))
+                ->modalHeading(fn (Device $record) => 'Snapshot — '.$record->nama)
+                ->modalContent(function (Device $record) {
+                    CctvDevice::authorize($record, auth()->user());
+                    CctvDevice::profile($record);
+
+                    return view('filament.resources.device-resource.modals.cctv-snapshot', [
+                        'snapshotUrl' => route('cctv.snapshot', ['device' => $record], false),
+                        'cameraName' => $record->nama,
+                    ]);
+                })->modalSubmitAction(false)->modalCancelActionLabel('Tutup')->modalWidth('7xl'),
             Action::make('cctvLive')->label('Live View')->icon('heroicon-o-video-camera')
                 ->visible(fn (Device $record) => self::isEnabled($record) && $record->cctvProfile?->live_enabled)
                 ->url(fn (Device $record) => CctvLiveView::getUrl(['cameras' => $record->id])),

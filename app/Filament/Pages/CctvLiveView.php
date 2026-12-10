@@ -28,7 +28,7 @@ class CctvLiveView extends Page
         $ids = array_unique(array_map('intval', explode(',', $value)));
         return CctvDevice::query()->whereIn('id', $ids)->get()
             ->filter(fn (Device $d) => CctvDevice::canManage($d, auth()->user()) && $d->cctvProfile?->enabled && $d->cctvProfile?->live_enabled)
-            ->map(fn (Device $d) => ['name' => $d->nama, 'sd' => route('cctv.start', ['device' => $d,'quality' => 'sd'], false),
+            ->map(fn (Device $d) => ['id' => $d->id, 'name' => $d->nama, 'sd' => route('cctv.start', ['device' => $d,'quality' => 'sd'], false),
                 'hd' => route('cctv.start', ['device' => $d,'quality' => 'hd'], false), 'snapshot' => route('cctv.snapshot', ['device' => $d], false)])
             ->values()->all();
     }

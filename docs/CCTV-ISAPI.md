@@ -37,6 +37,10 @@ After successful verification, the application stores the winning credential enc
 
 Use `php artisan cctv:ping --device=123` to refresh the stored monitoring result if it is stale, then use the one-device provisioning option for initial acceptance testing. Unsupported login responses, restricted permissions, certificate failures, or unconfirmed identity require manual inspection. Do not use this command as a recurring scheduler or password guessing tool.
 
+## Snapshot viewer
+
+Use Snapshot from Kelola ISAPI or Live View to open an in-page modal. Each opening or explicit Ambil ulang request fetches a new JPEG via the authenticated same-origin snapshot endpoint. No new tab, server-side image storage, or automatic refresh. Closing the viewer leaves the Live View player in place.
+
 ## Live View (HLS)
 
 Install a dedicated MediaMTX release (v1.22.1 tested; later versions must support the same v3 path config API) **on the same server as Laravel**, where the server can reach the CCTV VLAN by TCP 554 and the chosen ISAPI port. Download the correct architecture from the official release page (https://github.com/bluenviron/mediamtx/releases), verify its release checksum. Do not expose API 9997 or HLS 8888 publicly. Use a private localhost instance, not the public/shared MediaMTX instance.

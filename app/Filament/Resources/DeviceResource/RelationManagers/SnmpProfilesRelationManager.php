@@ -182,8 +182,16 @@ class SnmpProfilesRelationManager extends RelationManager
                 Tables\Actions\Action::make('data')
                     ->label('Lihat Data')
                     ->icon('heroicon-o-table-cells')
-                    ->url(NetworkSnmpData::getUrl())
-                    ->openUrlInNewTab()
+                    ->modalHeading(fn (NetworkSnmpProfile $record): string =>
+                        'Data SNMP: '.$record->device?->nama)
+                    ->modalContent(function (NetworkSnmpProfile $record) {
+                        abort_unless(NetworkSnmpData::canAccess(), 403);
+
+                        return view('filament.pages.modals.network-snmp-oid-list', [
+                            'snapshot' => $record->latestSnapshot,
+                        ]);
+                    })
+                    ->modalSubmitAction(false)->modalCancelActionLabel('Tutup')->modalWidth('7xl')
                     ->visible(fn (): bool => NetworkSnmpData::canAccess()),
             ])
             ->bulkActions([])
