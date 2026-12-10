@@ -249,4 +249,106 @@ class CctvPasswordTest extends TestCase
         Http::assertNothingSent();
         $this->assertSame(0,DB::table('cctv_provisioning_limits')->count());
     }
+
+    private function liveViewFixture(int $id, array $profile = [], array $credential = []): CctvProfile
+    {
+        $record = CctvProfile::create(array_replace([
+            'device_id'=>$id, 'enabled'=>true, 'live_enabled'=>false, 'scheme'=>'http',
+            'port'=>80, 'verify_tls'=>true, 'rtsp_port'=>8554, 'channel'=>2,
+            'revision'=>(string) \Illuminate\Support\Str::uuid(), 'state'=>'connected',
+            'checked_at'=>now(), 'summary'=>['identity'=>['model'=>'DS-QA']],
+        ], $profile));
+        $account = new DeviceCredential(['device_id'=>$id, 'credential_type'=>'cctv-isapi']);
+        $account->username = 'qa-user';
+        $account->secret = 'qa-secret';
+        $account->fill($credential)->save();
+
+        return $record;
+    }
+
+    public function test_live_view_dry_run_and_enable_after_password_provisioning(): void
+    {
+        Http::fake([self::CHECK=>Http::response(self::VERIFIED),self::INFO=>Http::response(self::IDENTITY)]);
+        $this->assertSame('saved',$this->runProvision(['known-one']));
+        $before = CctvProfile::findOrFail(1);
+        $credentials = (array) DB::table('device_credentials')->first();
+        $this->artisan('cctv:live-view',['--dry-run'=>true])
+            ->expectsOutputToContain('Total CCTV: 1 | Target: 1 | Sudah aktif: 0')->assertSuccessful();
+        $this->assertFalse($before->fresh()->live_enabled);
+        $this->artisan('cctv:live-view')
+            ->expectsOutputToContain('Diaktifkan: 1 | Dilewati: 0 | Error: 0')->assertSuccessful();
+        $after = $before->fresh();
+        $this->assertTrue($after->live_enabled);
+        $this->assertSame($before->summary,$after->summary);
+        $this->assertSame($before->state,$after->state);
+        $this->assertSame($before->checked_at->timestamp,$after->checked_at->timestamp);
+        $this->assertSame($before->channel,$after->channel);
+        $this->assertSame($credentials,(array) DB::table('device_credentials')->first());
+        $this->assertNotSame($before->revision,$after->revision);
+        $this->artisan('cctv:live-view')
+            ->expectsOutputToContain('Diaktifkan: 0 | Dilewati: 1 | Error: 0')->assertSuccessful();
+        $this->assertSame($after->revision,$after->fresh()->revision);
+        // Only original provisioning made HTTP requests; the enable command did not.
+        Http::assertSentCount(2);
+    }
+
+    public function test_live_view_bulk_skips_invalid_or_unverified_profiles_and_non_cameras(): void
+    {
+        $this->liveViewFixture(1);
+        foreach (range(2, 9) as $id) {
+            $this->camera($id, $id === 6 ? '169.254.169.254' : '192.168.2.'.(50+$id),
+                $id === 9 ? 'offline' : 'online', true, $id === 7 ? 2 : 1);
+        }
+        $disabled = $this->liveViewFixture(2,['enabled'=>false]);
+        $unverified = $this->liveViewFixture(3,['state'=>null]);
+        $expired = $this->liveViewFixture(4,[],['expires_at'=>now()->subMinute()]);
+        $active = $this->liveViewFixture(5,['live_enabled'=>true]);
+        $this->liveViewFixture(6);
+        $this->liveViewFixture(7);
+        $this->liveViewFixture(8,[],['rotated_at'=>now()->addMinute()]);
+        $this->liveViewFixture(9);
+
+        $this->artisan('cctv:live-view')
+            ->expectsOutputToContain('Total CCTV: 8 | Target: 2 | Sudah aktif: 1')
+            ->expectsOutputToContain('Diaktifkan: 2 | Dilewati: 6 | Error: 0')->assertSuccessful();
+        $this->assertSame([1,5,9], CctvProfile::query()->where('live_enabled',true)->orderBy('device_id')->pluck('device_id')->all());
+        $this->assertSame($active->revision,$active->fresh()->revision);
+        $this->assertSame($disabled->revision,$disabled->fresh()->revision);
+        $this->assertSame($unverified->revision,$unverified->fresh()->revision);
+        $this->assertSame($expired->revision,$expired->fresh()->revision);
+        Http::assertNothingSent();
+    }
+
+    public function test_live_view_command_respects_selected_device_and_preserves_stream_settings(): void
+    {
+        $one = $this->liveViewFixture(1);
+        $this->camera(2,'192.168.2.51');
+        $two = $this->liveViewFixture(2);
+        $this->artisan('cctv:live-view',['--device'=>2])->assertSuccessful();
+        $this->assertFalse($one->fresh()->live_enabled);
+        $this->assertTrue($two->fresh()->live_enabled);
+        $this->assertSame(8554,$two->fresh()->rtsp_port);
+        $this->assertSame(2,$two->fresh()->channel);
+        $this->artisan('cctv:live-view',['--device'=>0])->assertFailed();
+        $this->artisan('cctv:live-view',['--device'=>999])->assertFailed();
+        Http::assertNothingSent();
+    }
+
+    public function test_live_view_respects_approved_cidr_and_runtime_ui_setting(): void
+    {
+        $this->camera(2,'198.51.100.12');
+        $p = $this->liveViewFixture(2);
+        config(['cmdb.cctv.approved_cidrs'=>['198.51.100.0/24'],'cmdb.cctv.additional_cidrs'=>[]]);
+        Schema::create('pengaturans',function (Blueprint $t): void {
+            $t->id(); $t->string('nama'); $t->text('nilai');
+        });
+        $this->artisan('cctv:live-view',['--device'=>2])->expectsOutputToContain('Target: 0')->assertSuccessful();
+        $this->assertFalse($p->fresh()->live_enabled);
+        DB::table('pengaturans')->insert([
+            'nama'=>'runtime.cmdb.cctv.additional_cidrs', 'nilai'=>json_encode(['198.51.100.0/24']),
+        ]);
+        $this->artisan('cctv:live-view',['--device'=>2])->expectsOutputToContain('Target: 1')->assertSuccessful();
+        $this->assertTrue($p->fresh()->live_enabled);
+        Http::assertNothingSent();
+    }
 }
