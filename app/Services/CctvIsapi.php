@@ -1,0 +1,278 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Device;
+use App\Models\User;
+use App\Models\CctvProfile;
+use App\Support\CctvDevice;
+use App\Support\CctvProtocolException;
+use DOMDocument;
+use DOMElement;
+use DOMXPath;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Validator;
+use Throwable;
+
+final class CctvIsapi
+{
+    private const INFO = '/ISAPI/System/deviceInfo';
+    private const TIME = '/ISAPI/System/time';
+    private const NTP = '/ISAPI/System/time/ntpServers';
+    private const STATUS = '/ISAPI/System/status';
+    private const CAPABILITIES = '/ISAPI/System/capabilities';
+
+    public function inspect(Device $device, User $actor, bool $details = false): void
+    {
+        CctvDevice::authorize($device, $actor);
+        $p = CctvDevice::profile($device);
+        try {
+            $info = $this->xml($device, $p, self::INFO, 'DeviceInfo');
+            $summary = ['identity' => $this->fields($info, ['deviceName','model','serialNumber','firmwareVersion','macAddress'])];
+            if ($details) {
+                $queries = [
+                    'health' => [self::STATUS, 'DeviceStatus', ['deviceUpTime','cpuUtilization','memoryUsage']],
+                    'time' => [self::TIME, 'Time', ['timeMode','localTime','timeZone']],
+                    'ntp' => [self::NTP, 'NTPServerList', ['hostName','ipAddress','portNo','synchronizeInterval']],
+                    'video_sd' => [$this->videoPath($p, 'sd'), 'StreamingChannel', ['videoCodecType','videoResolutionWidth','videoResolutionHeight','maxFrameRate','constantBitRate','vbrUpperCap']],
+                    'video_hd' => [$this->videoPath($p, 'hd'), 'StreamingChannel', ['videoCodecType','videoResolutionWidth','videoResolutionHeight','maxFrameRate','constantBitRate','vbrUpperCap']],
+                    'image' => [$this->imagePath($p), 'Color', ['brightnessLevel','contrastLevel','saturationLevel']],
+                    'capabilities' => [self::CAPABILITIES, 'DeviceCap', ['isSupportNTP','isSupportPTZ','isSupportSnapshot']],
+                ];
+                foreach ($queries as $key => [$path, $root, $fields]) {
+                    try {
+                        $summary[$key] = $this->fields($this->xml($device, $p, $path, $root), $fields);
+                    } catch (CctvProtocolException $e) {
+                        $summary[$key] = ['status' => $e->getMessage()];
+                    }
+                }
+            } else {
+                $summary = array_replace($p->summary ?? [], $summary);
+            }
+            $p->newQuery()->whereKey($p->device_id)->where('revision', $p->revision)
+                ->update(['summary' => json_encode($summary, JSON_INVALID_UTF8_SUBSTITUTE), 'state' => 'connected', 'checked_at' => now()]);
+        } catch (CctvProtocolException $e) {
+            $p->newQuery()->whereKey($p->device_id)->where('revision', $p->revision)
+                ->update(['state' => $e->getMessage(), 'checked_at' => now()]);
+            throw $e;
+        }
+        app(ActivityLogger::class)->log('cctv.inspect', $device, [], ['details' => $details], 'Pemeriksaan ISAPI berhasil.', $actor->id);
+    }
+
+    public function operate(Device $device, User $actor, array $input): void
+    {
+        CctvDevice::authorize($device, $actor);
+        $p = CctvDevice::profile($device);
+        $operation = $input['operation'] ?? '';
+        abort_unless(in_array($operation, ['reboot','clock','ntp','video','image'], true) && ($input['confirm'] ?? false) === true, 422);
+        if ($operation === 'reboot') {
+            $this->write($device, $p, '/ISAPI/System/reboot');
+        } elseif ($operation === 'clock') {
+            $doc = $this->xml($device, $p, self::TIME, 'Time');
+            if (strtolower($this->field($doc, 'timeMode')?->textContent ?? '') !== 'manual') {
+                throw new CctvProtocolException('Jam kamera menggunakan NTP atau mode lain. Sinkronisasi manual tidak mengubah mode tersebut.');
+            }
+            $local = trim($this->field($doc, 'localTime')?->textContent ?? '');
+            if (! preg_match('/(?:Z|[+-]\d{2}:\d{2})$/', $local, $offset)) {
+                throw new CctvProtocolException('Offset zona waktu kamera tidak tersedia; sinkronisasi dibatalkan.');
+            }
+            $this->replace($doc, ['localTime' => now($offset[0] === 'Z' ? 'UTC' : $offset[0])->format('Y-m-d\TH:i:sP')]);
+            $this->write($device, $p, self::TIME, $doc);
+        } elseif ($operation === 'ntp') {
+            $data = Validator::make($input, ['ntp_address' => 'required|ipv4', 'ntp_port' => 'required|integer|min:1|max:65535'])->validate();
+            $doc = $this->xml($device, $p, self::NTP, 'NTPServerList');
+            if ($this->field($doc, 'addressingFormatType')?->textContent !== 'ipaddress') {
+                throw new CctvProtocolException('Konfigurasi NTP saat ini bukan mode IPv4; ubah melalui perangkat terlebih dahulu.');
+            }
+            // Update the existing single NTP server, never rewrite a multi-server list.
+            if ((new DOMXPath($doc))->query('//*[local-name()="NTPServer"]')->length !== 1) {
+                throw new CctvProtocolException('Konfigurasi multi-server NTP belum didukung.');
+            }
+            $this->replace($doc, ['ipAddress' => $data['ntp_address'], 'portNo' => $data['ntp_port']]);
+            $this->write($device, $p, self::NTP, $doc);
+        } elseif ($operation === 'video') {
+            $data = Validator::make($input, [
+                'quality' => 'required|in:sd,hd',
+                'fps' => 'nullable|integer|min:1|max:60', 'bitrate' => 'nullable|integer|min:32|max:32768',
+                'codec' => 'nullable|in:H.264,H.265',
+                'width' => 'nullable|integer|min:160|max:8192', 'height' => 'nullable|integer|min:120|max:8192',
+            ])->validate();
+            if (filled($data['width'] ?? null) !== filled($data['height'] ?? null)) {
+                throw new CctvProtocolException('Resolusi memerlukan lebar dan tinggi.');
+            }
+            $path = $this->videoPath($p, $data['quality']);
+            $doc = $this->xml($device, $p, $path, 'StreamingChannel');
+            $fields = [
+                'videoCodecType' => $data['codec'] ?? null,
+                'videoResolutionWidth' => $data['width'] ?? null,
+                'videoResolutionHeight' => $data['height'] ?? null,
+                'maxFrameRate' => isset($data['fps']) ? $data['fps'] * 100 : null,
+            ];
+            if (isset($data['bitrate'])) {
+                $mode = strtoupper($this->field($doc, 'videoQualityControlType')?->textContent ?? '');
+                $field = match ($mode) {
+                    'CBR' => 'constantBitRate', 'VBR' => 'vbrUpperCap',
+                    default => throw new CctvProtocolException('Mode bitrate perangkat tidak dikenali.'),
+                };
+                $fields[$field] = $data['bitrate'];
+            }
+            $this->replace($doc, $fields);
+            $this->write($device, $p, $path, $doc);
+        } else {
+            $data = Validator::make($input, [
+                'brightness' => 'nullable|integer|min:0|max:100',
+                'contrast' => 'nullable|integer|min:0|max:100',
+                'saturation' => 'nullable|integer|min:0|max:100',
+            ])->validate();
+            $path = $this->imagePath($p);
+            $doc = $this->xml($device, $p, $path, 'Color');
+            $this->replace($doc, ['brightnessLevel' => $data['brightness'] ?? null,
+                'contrastLevel' => $data['contrast'] ?? null, 'saturationLevel' => $data['saturation'] ?? null]);
+            $this->write($device, $p, $path, $doc);
+        }
+        $p->newQuery()->whereKey($p->device_id)->where('revision', $p->revision)->update(['summary' => null, 'state' => 'Periksa ulang setelah operasi', 'checked_at' => null]);
+        app(ActivityLogger::class)->log('cctv.'.$operation, $device, [], [], 'Perintah ISAPI diterima kamera; periksa kembali kondisi perangkat.', $actor->id);
+    }
+
+    public function snapshot(Device $device, User $actor): string
+    {
+        CctvDevice::authorize($device, $actor);
+        $p = CctvDevice::profile($device);
+        $body = $this->request($device, $p, 'GET', $this->videoPath($p, 'hd').'/picture', null, 8 * 1024 * 1024);
+        if (! str_starts_with($body, "\xFF\xD8\xFF") || ! str_ends_with($body, "\xFF\xD9")) {
+            throw new CctvProtocolException('Kamera tidak mengembalikan snapshot JPEG yang valid.');
+        }
+        return $body;
+    }
+
+    private function videoPath(CctvProfile $p, string $quality): string
+    {
+        return '/ISAPI/Streaming/channels/'.CctvDevice::streamId($p, $quality);
+    }
+
+    private function imagePath(CctvProfile $p): string
+    {
+        return '/ISAPI/Image/channels/'.$p->channel.'/color';
+    }
+
+    private function xml(Device $device, CctvProfile $p, string $path, string $root): DOMDocument
+    {
+        $doc = $this->parse($this->request($device, $p, 'GET', $path));
+        if ($doc->documentElement?->localName !== $root) {
+            throw new CctvProtocolException('Respons XML tidak sesuai kemampuan perangkat.');
+        }
+        return $doc;
+    }
+
+    private function write(Device $device, CctvProfile $p, string $path, ?DOMDocument $doc = null): void
+    {
+        if (! $p->newQuery()->whereKey($p->device_id)->where('revision', $p->revision)->where('enabled', true)->exists()) {
+            throw new CctvProtocolException('Konfigurasi berubah. Buka ulang pengelolaan CCTV.');
+        }
+        $response = $this->parse($this->request($device, $p, 'PUT', $path, $doc?->saveXML() ?: null));
+        if ($response->documentElement?->localName !== 'ResponseStatus' || trim($this->field($response, 'statusCode')?->textContent ?? '') !== '1') {
+            throw new CctvProtocolException('Kamera tidak mengonfirmasi keberhasilan operasi. Periksa kemampuan dan status perangkat.');
+        }
+    }
+
+    private function request(Device $device, CctvProfile $p, string $method, string $path, ?string $xml = null, int $limit = 524288): string
+    {
+        try {
+            $ip = CctvDevice::address($device);
+            $credential = CctvDevice::credential($device);
+            if (! in_array($p->scheme, ['http','https'], true) || $p->port < 1 || $p->port > 65535) {
+                throw new CctvProtocolException('Konfigurasi endpoint tidak valid.');
+            }
+            $client = Http::withDigestAuth($credential->username, $credential->secret)
+                ->connectTimeout(2)->timeout(4)->withOptions([
+                    'allow_redirects' => false, 'proxy' => '', 'verify' => $p->verify_tls,
+                    'progress' => static function ($total, $downloaded) use ($limit): void {
+                        if ($total > $limit || $downloaded > $limit) {
+                            throw new CctvProtocolException('Respons kamera terlalu besar.');
+                        }
+                    },
+                ]);
+            if ($xml !== null) {
+                $client->withBody($xml, 'application/xml');
+            }
+            $response = $client->send($method, $p->scheme.'://'.$ip.':'.$p->port.$path);
+            if (! $response->successful()) {
+                throw new CctvProtocolException(match ($response->status()) {
+                    401, 403 => 'Autentikasi atau izin kamera ditolak.',
+                    404, 405, 501 => 'Endpoint tidak didukung kamera.',
+                    default => 'Respons kamera gagal (HTTP '.$response->status().').',
+                });
+            }
+            $stream = $response->toPsrResponse()->getBody();
+            try {
+                $body = '';
+                while (! $stream->eof() && strlen($body) <= $limit) {
+                    $chunk = $stream->read(min(8192, $limit + 1 - strlen($body)));
+                    if ($chunk === '') {
+                        break;
+                    }
+                    $body .= $chunk;
+                }
+                if (! $stream->eof() || strlen($body) > $limit) {
+                    throw new CctvProtocolException('Respons kamera terlalu besar atau tidak lengkap.');
+                }
+                return $body;
+            } finally {
+                $stream->close();
+            }
+        } catch (CctvProtocolException $e) {
+            throw $e;
+        } catch (Throwable) {
+            // Never propagate URLs, credentials, XML or upstream exception context.
+            throw new CctvProtocolException('Koneksi ISAPI gagal. Periksa IP, port, TLS, kredensial dan jaringan.');
+        }
+    }
+
+    public function parse(string $xml): DOMDocument
+    {
+        if ($xml === '' || strlen($xml) > 524288 || preg_match('/<!\s*(DOCTYPE|ENTITY)/i', $xml)) {
+            throw new CctvProtocolException('XML kamera tidak aman atau terlalu besar.');
+        }
+        $doc = new DOMDocument();
+        if (! @$doc->loadXML($xml, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING) || $doc->doctype) {
+            throw new CctvProtocolException('Respons XML kamera tidak valid.');
+        }
+        return $doc;
+    }
+
+    private function field(DOMDocument $doc, string $name): ?DOMElement
+    {
+        $node = (new DOMXPath($doc))->query('//*[local-name()="'.$name.'"]')->item(0);
+        return $node instanceof DOMElement ? $node : null;
+    }
+
+    private function fields(DOMDocument $doc, array $names): array
+    {
+        $data = [];
+        foreach ($names as $name) {
+            if ($node = $this->field($doc, $name)) {
+                $data[$name] = mb_substr(trim($node->textContent), 0, 255);
+            }
+        }
+        return $data;
+    }
+
+    private function replace(DOMDocument $doc, array $fields): void
+    {
+        $changed = false;
+        foreach ($fields as $name => $value) {
+            if ($value === null || $value === '') {
+                continue;
+            }
+            $node = $this->field($doc, $name);
+            if (! $node) {
+                throw new CctvProtocolException('Parameter '.$name.' tidak tersedia pada perangkat.');
+            }
+            $node->textContent = (string) $value;
+            $changed = true;
+        }
+        if (! $changed) {
+            throw new CctvProtocolException('Isi minimal satu parameter untuk diperbarui.');
+        }
+    }
+}
