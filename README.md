@@ -112,7 +112,7 @@ Koneksi `fingerprint` menggunakan tabel `jobs` existing dengan `retry_after=240`
 
 Dashboard utama menampilkan pekerjaan yang perlu diperiksa, bukan semua grafik modul. Detail kualitas data, jaringan, ISP, SNMP, fingerprint dan laporan tetap tersedia pada halaman masing-masing sesuai izin.
 
-Super admin dapat melihat tick scheduler terakhir dan jumlah antrean database yang sudah siap lebih dari lima menit. Scheduler menyimpan satu timestamp di cache; gunakan cache bersama antara proses web dan scheduler. Antrean kosong bukan bukti worker aktif. Data tanpa sampel atau yang sudah lama tidak dianggap sehat.
+Super admin dapat melihat tick scheduler terakhir, bukti job ping terakhir yang diproses worker asynchronous, hasil ICMP terbaru dan jumlah antrean database yang sudah siap lebih dari lima menit. Scheduler dan worker menyimpan timestamp di cache; gunakan cache bersama antara proses web, scheduler dan worker. Antrean kosong bukan bukti worker aktif. Ping sinkron manual tidak dihitung sebagai aktivitas worker. Data tanpa sampel atau yang sudah lama tidak dianggap sehat.
 
 Tombol **Ringkasan laporan** di dashboard menampilkan kemarin, 7 dan 30 hari terakhir (hari yang telah selesai). Ringkasan dihitung otomatis saat dibuka dari riwayat ICMP, rekap jaringan harian, event insiden, dan operasi fleet fingerprint, hanya untuk modul yang dapat diakses pengguna. Hari tanpa data dan error kolektor tidak dianggap downtime atau kondisi sehat. Status operasi fleet adalah status terbaru untuk operasi yang dibuat pada periode tersebut. Tautan membuka halaman rincian existing. Tidak perlu scheduler tambahan atau mengatur penerima laporan; belum ada distribusi laporan melalui email otomatis.
 
@@ -128,6 +128,22 @@ CMDB_MONITORING_HISTORY_RETENTION_DAYS=90
 Health: `unknown` = belum cukup data; `online` = check terbaru sukses; `offline` = gagal berturut-turut sampai threshold; `stale` = check melewati batas waktu; `disabled` = monitoring dimatikan. Riwayat monitoring lama dipangkas otomatis sesuai retention (default 90 hari).
 
 Management IP dapat berasal dari `devices.ip_address_id` (legacy) atau `DeviceInterface` yang ditandai sebagai Interface Management.
+
+Perintah pemulihan monitoring dapat berjalan tanpa worker, menggunakan user web dan executable PHP yang sama dengan scheduler:
+
+```bash
+php artisan cctv:ping --dry-run
+php artisan cctv:ping --device=123
+php artisan cctv:ping
+php artisan dokumentasi:ping --dry-run
+php artisan dokumentasi:ping
+php artisan dokumentasi:audit --details
+```
+
+Ping manual sinkron menulis hasil ICMP dan status perangkat dengan ambang kegagalan yang sama seperti scheduler. Hanya IP unik yang sudah terdaftar pada perangkat dengan monitoring aktif (termasuk interface management), bukan pemindaian subnet. No reply dicatat sebagai hasil ping negatif; error lokal OS/binary/izin tidak dianggap offline dan tidak membuat timestamp palsu. Jalankan satu command pemulihan pada satu waktu; gunakan `--device` untuk uji awal. Pada inventaris besar command berjalan berurutan dan menampilkan progres. Perangkat dan CCTV Center memiliki kolom ping terakhir dan filter Monitoring stale.
+
+Scheduler kini mengirim job ping langsung ke queue monitoring, tanpa mengharuskan worker default memproses job dispatcher terlebih dahulu. Tetap jalankan scheduler setiap menit serta worker monitoring. Jika worker hilang, konfigurasi Supervisor agar autostart/autorestart aktif; `queue:restart` hanya memberi sinyal restart kepada proses yang sudah berjalan.
+
 
 ## IPAM dan Network
 

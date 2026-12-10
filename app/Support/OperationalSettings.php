@@ -35,6 +35,8 @@ final class OperationalSettings
             'app.timezone' => $text('Umum','Zona waktu lokal','timezone','Jadwal dan konversi waktu fingerprint/laporan; zona waktu penyimpanan database tidak diubah.'),
             'cmdb.xlsx.max_rows' => $number('Umum','Maksimum baris impor XLSX',1,50),
             'cmdb.xlsx.max_kib' => $number('Umum','Maksimum ukuran XLSX (KiB)',64,4096),
+            'cmdb.cctv.additional_cidrs' => $text('CCTV','Allowed CCTV CIDR tambahan','approved','Subnet non-RFC1918 hanya dari daftar yang disetujui server; pisahkan koma. RFC1918 tetap diizinkan.')
+                + ['approval_key'=>'cmdb.cctv.approved_cidrs'],
             'cmdb.monitoring.schedule_minutes' => $number('Monitoring','Interval monitoring perangkat (menit)',1,60),
             'cmdb.monitoring.stale_minutes' => $number('Monitoring','Data dianggap kedaluwarsa (menit)',1,1440),
             'cmdb.monitoring.offline_after_failures' => $number('Monitoring','Gagal berturut-turut sebelum offline',1,20),
@@ -158,7 +160,7 @@ final class OperationalSettings
                 if (($spec['ceiling'] ?? false) && ! $this->baseline[$key]) {
                     $value = false;
                 } elseif (in_array($spec['type'], ['ports','approved'], true) && is_array($value)) {
-                    $value = array_values(array_intersect($value, $this->baseline[$key]));
+                    $value = array_values(array_intersect($value, $this->approvedValues($key)));
                 }
                 $values[$key] = $this->normalize($key, $value, true);
                 if ($spec['type'] === 'asset' && ! BrandingAssets::exists($values[$key])) {
@@ -186,6 +188,15 @@ final class OperationalSettings
         }
         config($this->baseline);
         $this->baseline = [];
+    }
+
+    public function approvedValues(string $key): array
+    {
+        if ($key === 'cmdb.cctv.additional_cidrs') {
+            return CctvDevice::approvedCidrs();
+        }
+
+        return (array) $this->defaults()[$key];
     }
 
     private function normalize(string $key, mixed $value, bool $stored = false): mixed
@@ -231,11 +242,11 @@ final class OperationalSettings
                 }
                 if ($type === 'ports') {
                     $item = filter_var($item,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>65535]]);
-                    if ($item === false || ! in_array($item,$this->defaults()[$key],true)) {
+                    if ($item === false || ! in_array($item,$this->approvedValues($key),true)) {
                         throw $invalid();
                     }
                 } elseif ($type === 'approved') {
-                    if (! in_array($item,$this->defaults()[$key],true)) {
+                    if (! in_array($item,$this->approvedValues($key),true)) {
                         throw $invalid();
                     }
                 } elseif ($type === 'emails' ? ! filter_var($item,FILTER_VALIDATE_EMAIL) : ! preg_match('/\A[A-Za-z0-9_. -]{1,80}\z/D',$item)) {

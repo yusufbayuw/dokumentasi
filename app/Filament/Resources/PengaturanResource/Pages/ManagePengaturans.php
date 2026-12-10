@@ -54,6 +54,10 @@ class ManagePengaturans extends Page
             };
             $locked = ($spec['ceiling'] ?? false) && ! $defaults[$key];
             $help = $locked ? 'Belum diizinkan oleh operator server.' : ($spec['help'] ?? null);
+            if (isset($spec['approval_key'])) {
+                $approved = $settings->approvedValues($key);
+                $help .= ' Diizinkan server: '.($approved === [] ? 'belum ada' : implode(', ', $approved)).'.';
+            }
             $groups[$spec['tab']][] = $component->label($spec['label'])
                 ->helperText($help)
                 ->disabled($locked || ! OperationalSettings::canEdit(auth()->user()))

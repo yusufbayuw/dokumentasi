@@ -38,6 +38,13 @@ class OperationalReadiness extends StatsOverviewWidget
                 ->icon('heroicon-o-clock'),
         ];
 
+        $worker = OperationalStatus::monitoringWorkerObservation();
+        $ping = OperationalStatus::latestPingObservation();
+        $stats[] = Stat::make('Worker monitoring', $worker['label'])
+            ->description($worker['description'])->color($worker['color'])->icon('heroicon-o-queue-list');
+        $stats[] = Stat::make('Ping terakhir', $ping['label'])
+            ->description($ping['description'])->color($ping['color'])->icon('heroicon-o-signal');
+
         $queues = [];
         if (config('queue.default') === 'database') {
             $queues['database'] = ['default', 'monitoring'];

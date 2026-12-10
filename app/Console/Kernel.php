@@ -16,7 +16,7 @@ class Kernel extends ConsoleKernel
 {
     private function withOperationalSettings(string $command, \Closure $run)
     {
-        if (! in_array($command, ['schedule:run','schedule:list','dokumentasi:audit','cctv:password'], true)) {
+        if (! in_array($command, ['schedule:run','schedule:list','dokumentasi:audit','cctv:password','dokumentasi:ping','cctv:ping'], true)) {
             return $run();
         }
         $this->bootstrap();
@@ -79,7 +79,9 @@ class Kernel extends ConsoleKernel
 
         $minutes = max(1, min(60, (int) config('cmdb.monitoring.schedule_minutes', 5)));
 
-        $schedule->job(new PingIpAddress())
+        // Dispatch from the scheduler itself so monitoring does not depend on
+        // a separate worker listening to the default queue.
+        $schedule->call(fn () => app(PingIpAddress::class)->handle())
             ->cron("*/{$minutes} * * * *")
             ->name('monitor-infrastructure')
             ->withoutOverlapping(10);

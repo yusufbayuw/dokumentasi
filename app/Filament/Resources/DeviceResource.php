@@ -252,6 +252,9 @@ class DeviceResource extends Resource
                     ->placeholder('-')
                     ->sortable()
                     ->toggleable(),
+                Tables\Columns\TextColumn::make('last_checked_at')
+                    ->label('Ping terakhir')->dateTime('d/m/Y H:i')->placeholder('Belum diperiksa')
+                    ->sortable()->toggleable(),
                 Tables\Columns\TextColumn::make('last_seen_at')
                     ->label('Last Seen')
                     ->dateTime('d/m/Y H:i')
@@ -280,6 +283,8 @@ class DeviceResource extends Resource
                 Tables\Filters\SelectFilter::make('criticality')
                     ->label('Criticality')
                     ->options(self::criticalityOptions()),
+                Tables\Filters\Filter::make('monitoring_stale')->label('Monitoring stale')
+                    ->query(fn (Builder $query) => DeviceHealthService::staleQuery($query)),
                 Tables\Filters\TernaryFilter::make('monitoring_enabled')
                     ->label('Monitoring'),
                 Tables\Filters\SelectFilter::make('type_device_id')

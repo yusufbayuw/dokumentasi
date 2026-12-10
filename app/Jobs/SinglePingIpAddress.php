@@ -11,7 +11,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
-use Symfony\Component\Process\Process;
+use Illuminate\Support\Facades\Process;
 use Throwable;
 
 class SinglePingIpAddress implements ShouldQueue
@@ -27,30 +27,26 @@ class SinglePingIpAddress implements ShouldQueue
     ) {
     }
 
-    public function handle(): void
+    public function handle(): ?bool
     {
         $ipAddress = IpAddress::find($this->ipId);
 
-        if (! $ipAddress) {
-            return;
+        // Queued IPs can become stale after an inventory edit. Do not probe
+        // a retired address or a target no longer assigned to monitoring.
+        if (! $ipAddress || $ipAddress->nama !== $this->ipAddress || ! $this->monitoredDevices($ipAddress)->exists()) {
+            return null;
         }
 
         if (filter_var($this->ipAddress, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
-            $ipAddress->update(['status' => false]);
-            $this->recordDeviceChecks($ipAddress, false, null, 'Alamat IPv4 tidak valid.');
+            Log::warning('Ping dibatalkan karena alamat IPv4 tidak valid.', ['ip_address_id' => $this->ipId]);
 
-            Log::warning('Ping dibatalkan karena alamat IPv4 tidak valid.', [
-                'ip_address_id' => $this->ipId,
-                'ip_address' => $this->ipAddress,
-            ]);
-
-            return;
+            throw new \RuntimeException('Alamat IPv4 inventaris tidak valid.');
         }
 
         try {
             $count = (int) config('cmdb.monitoring.ping_count');
             $timeout = (int) config('cmdb.monitoring.ping_timeout_seconds');
-            $process = new Process([
+            $result = Process::timeout(max(5, $count * $timeout + 1))->run([
                 'ping',
                 '-c',
                 (string) $count,
@@ -59,31 +55,37 @@ class SinglePingIpAddress implements ShouldQueue
                 $this->ipAddress,
             ]);
 
-            $process->setTimeout(max(5, $count * $timeout + 1));
-            $process->run();
-
-            $successful = $process->isSuccessful();
-            $output = trim($process->getOutput() . "\n" . $process->getErrorOutput());
+            $successful = $result->successful();
+            $output = trim($result->output() . "\n" . $result->errorOutput());
             $latency = $successful ? $this->extractLatency($output) : null;
-
-            $ipAddress->update(['status' => $successful]);
-
-            $this->recordDeviceChecks(
-                $ipAddress,
-                $successful,
-                $latency,
-                $successful ? null : $this->summarizeMessage($output),
-            );
         } catch (Throwable $exception) {
-            $ipAddress->update(['status' => false]);
-            $this->recordDeviceChecks($ipAddress, false, null, $exception->getMessage());
-
-            Log::warning('Proses ping gagal dijalankan.', [
-                'ip_address_id' => $this->ipId,
-                'ip_address' => $this->ipAddress,
-                'error' => $exception->getMessage(),
-            ]);
+            Log::warning('Proses ping gagal dijalankan.', ['ip_address_id' => $this->ipId]);
+            // A local execution error is not proof that the device is offline.
+            // Preserve the old result, which will become stale.
+            throw new \RuntimeException('Proses ping gagal dijalankan.');
         }
+
+        if ($result->exitCode() !== 0 && $result->exitCode() !== 1) {
+            throw new \RuntimeException('Perintah ping gagal pada server (exit '.$result->exitCode().').');
+        }
+        $current = IpAddress::find($this->ipId);
+        if (! $current || $current->nama !== $this->ipAddress || ! $this->monitoredDevices($current)->exists()) {
+            return null;
+        }
+        $current->update(['status' => $successful]);
+        $this->recordDeviceChecks($current, $successful, $latency, $successful ? null : $this->summarizeMessage($output));
+
+        return $successful;
+    }
+
+    private function monitoredDevices(IpAddress $ipAddress): \Illuminate\Database\Eloquent\Builder
+    {
+        return Device::query()->where('monitoring_enabled', true)
+            ->where(function ($query) use ($ipAddress): void {
+                $query->where('ip_address_id', $ipAddress->id)
+                    ->orWhereHas('interfaces', fn ($interfaceQuery) => $interfaceQuery
+                        ->where('is_management', true)->where('ip_address_id', $ipAddress->id));
+            });
     }
 
     private function recordDeviceChecks(
@@ -95,16 +97,7 @@ class SinglePingIpAddress implements ShouldQueue
         $checkedAt = now();
         $failureThreshold = max(1, (int) config('cmdb.monitoring.offline_after_failures', 3));
 
-        Device::query()
-            ->where('monitoring_enabled', true)
-            ->where(function ($query) use ($ipAddress): void {
-                $query->where('ip_address_id', $ipAddress->id)
-                    ->orWhereHas('interfaces', function ($interfaceQuery) use ($ipAddress): void {
-                        $interfaceQuery
-                            ->where('is_management', true)
-                            ->where('ip_address_id', $ipAddress->id);
-                    });
-            })
+        $this->monitoredDevices($ipAddress)
             ->get()
             ->each(function (Device $device) use (
                 $ipAddress,
