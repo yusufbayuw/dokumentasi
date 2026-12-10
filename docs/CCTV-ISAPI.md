@@ -37,6 +37,18 @@ After successful verification, the application stores the winning credential enc
 
 Use `php artisan cctv:ping --device=123` to refresh the stored monitoring result if it is stale, then use the one-device provisioning option for initial acceptance testing. Unsupported login responses, restricted permissions, certificate failures, or unconfirmed identity require manual inspection. Do not use this command as a recurring scheduler or password guessing tool.
 
+## Enable Live View in bulk
+
+After credential provisioning (or a successful Test Connection), run:
+
+```sh
+php artisan cctv:live-view --dry-run
+php artisan cctv:live-view --device=123
+php artisan cctv:live-view
+```
+
+The command enables existing profiles only when ISAPI is enabled, the stored ISAPI result is connected, credentials are readable and not expired, the approved management IP is valid, and RTSP port/channel settings are valid. It skips already-enabled profiles, missing/unverified credentials, and unsupported devices. No new password attempts, ping, MediaMTX calls, or RTSP connections are made. Offline or stale ICMP status is not a blocker because this only prepares application settings; actual stream availability is checked when a user plays a camera. Existing ISAPI health, identity, and connection settings are preserved. Changes are individually logged, and repeating the command is safe.
+
 ## Snapshot viewer
 
 Use Snapshot from Kelola ISAPI or Live View to open an in-page modal. Each opening or explicit Ambil ulang request fetches a new JPEG via the authenticated same-origin snapshot endpoint. No new tab, server-side image storage, or automatic refresh. Closing the viewer leaves the Live View player in place.
