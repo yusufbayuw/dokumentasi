@@ -257,4 +257,22 @@ class OperationalDashboardTest extends TestCase
         $this->assertCount(1, app(OperationalPeriodSummary::class)->report()['rows']);
     }
 
+    public function test_monitoring_worker_uses_only_async_ping_evidence_and_detects_backlog(): void
+    {
+        $job = \Mockery::mock(\Illuminate\Contracts\Queue\Job::class);
+        $job->shouldReceive('payload')->andReturn(['displayName'=>\App\Jobs\SinglePingIpAddress::class]);
+        OperationalStatus::recordMonitoringWorker(new \Illuminate\Queue\Events\JobProcessed('sync',$job));
+        $this->assertSame('Belum teramati',OperationalStatus::monitoringWorkerObservation()['label']);
+        OperationalStatus::recordMonitoringWorker(new \Illuminate\Queue\Events\JobProcessed('database',$job));
+        $this->assertSame('Teramati',OperationalStatus::monitoringWorkerObservation()['label']);
+        DB::table('jobs')->insert(['queue'=>'monitoring','available_at'=>now()->subMinutes(6)->timestamp,
+            'reserved_at'=>now()->subMinutes(4)->timestamp,'payload'=>'{}','attempts'=>1,'created_at'=>now()->subMinutes(6)->timestamp]);
+        $this->assertSame('Antrean tertunda',OperationalStatus::monitoringWorkerObservation()['label']);
+        $this->travel(10)->minutes();
+        $this->assertSame('Perlu diperiksa',OperationalStatus::monitoringWorkerObservation()['label']);
+        DB::table('jobs')->delete();
+        $this->assertSame('Terlambat',OperationalStatus::monitoringWorkerObservation()['label']);
+        config(['queue.default'=>'sync']);
+        $this->assertSame('Mode sinkron',OperationalStatus::monitoringWorkerObservation()['label']);
+    }
 }

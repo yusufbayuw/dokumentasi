@@ -38,7 +38,7 @@ final class CctvProvisioning
             if ($state === 'ready' && $this->coolingDown($address)) {
                 $state = 'cooldown';
             }
-            $rows[] = ['device' => $device, 'address' => $address, 'state' => $state];
+            $rows[] = ['device' => $device, 'address' => $address ?? CctvDevice::inventoryAddress($device), 'state' => $state];
         }
 
         return $rows;

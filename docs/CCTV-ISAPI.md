@@ -5,9 +5,17 @@ The existing device inventory is the single source of truth. Types named CCTV, C
 ## Setup
 
 1. Deploy the application and run `php artisan migrate --force`, `php artisan optimize:clear`, and build the assets via `npm ci && npm run build`.
-2. As an active super_admin, use Infrastruktur > Perangkat or CCTV Center > Kelola ISAPI > Pengaturan koneksi. Set the existing management IP (RFC1918 IPv4 only), HTTPS/443 by default (HTTP/80 optional on trusted LAN), credentials, optional RTSP port and channel. TLS verification is enabled by default; disable only for a known self-signed device on an isolated LAN.
+2. As an active super_admin, use Infrastruktur > Perangkat or CCTV Center > Kelola ISAPI > Pengaturan koneksi. Set the existing management IP (RFC1918 IPv4 or an explicitly approved and enabled internal CIDR), HTTPS/443 by default (HTTP/80 optional on trusted LAN), credentials, optional RTSP port and channel. TLS verification is enabled by default; disable only for a known self-signed device on an isolated LAN.
 3. Test Connection reads identity. Refresh detail reads supported sections (identity, status, time, NTP, video SD/HD, image, capabilities). Unsupported endpoints are displayed rather than assumed to work. Device clocks in NTP mode are not switched to manual automatically.
 4. Operations are explicit, confirmed, and logged. Changes preserve existing XML fields and require a positive camera ResponseStatus. Video settings and NTP fields vary by model/firmware; check the returned status and refresh after a change. No automatic reboot, camera credential export, or video recording.
+
+## Internal CCTV subnets outside RFC1918
+
+RFC1918 remains the default. A network using non-RFC1918 addresses internally is not automatically trusted. The server operator must verify local routing to the organization's actual camera subnet (for example, `ip route get <inventory-camera-IP>` and verify that the route/interface leads to the CCTV VLAN, not the internet). Enforce an outbound network boundary for the camera subnet before granting access.
+
+Set `CCTV_APPROVED_CIDRS` on the application server to a comma-separated list of explicitly approved canonical IPv4 CIDRs, each /16 through /32. The default is empty. Loopback, link-local, multicast and reserved high ranges cannot be approved; broad internet ranges are rejected. Refresh the config cache and restart queue workers after changing this server security boundary. Then go to **Administrator > Pengaturan > CCTV > Allowed CCTV CIDR tambahan**, enter the approved CIDRs and save. The UI can enable only entries allowed by the server; remove entries in UI to disable them. No changes to physical camera addresses, no automatic approval and no change to the provisioning password safeguards. The dry-run now displays the recorded IPv4 even when the CIDR is not allowed.
+
+The same boundary applies to ISAPI and Live View. Manual ICMP monitoring uses the existing monitored inventory (independent of ISAPI access); it does not try camera passwords or start streams.
 
 ## Initial credential provisioning (Artisan)
 
@@ -21,13 +29,13 @@ php artisan cctv:password
 
 Dry-run reads the existing inventory and monitoring history without contacting cameras, pinging, or changing database records. The real command previews targets, prompts for the username (default `admin`), protocol and port for cameras without profiles, and up to three already-known passwords using hidden input. Leave the next password blank when finished and confirm the authorized operation. Use an interactive terminal; there are no password command-line options or unattended execution.
 
-Only cameras with current online ICMP results for their current private management IP are eligible. Offline/stale/unmonitored devices, duplicate camera IPs, existing ISAPI credential records, and addresses in cooldown are skipped. Existing profiles retain their connection settings. New profiles default to HTTPS with certificate verification; HTTP may be explicitly selected for a trusted isolated LAN. No automatic protocol downgrade or certificate bypass occurs.
+Only cameras with current online ICMP results for their current allowed management IP are eligible. Offline/stale/unmonitored devices, duplicate camera IPs, existing ISAPI credential records, and addresses in cooldown are skipped. Existing profiles retain their connection settings. New profiles default to HTTPS with certificate verification; HTTP may be explicitly selected for a trusted isolated LAN. No automatic protocol downgrade or certificate bypass occurs.
 
 The command validates credentials using Digest authentication and requires a positive ISAPI login response plus readable device identity. It processes cameras sequentially, stops on unknown errors or lockout indicators, and proceeds to another supplied password only when the camera explicitly reports an unlocked account with more than two remaining attempts. A database-backed cooldown of at least one hour per IP prevents repeated provisioning runs; longer reported lock durations are respected within the supported timestamp range. This cannot guarantee that a camera's own account lockout policy will never trigger.
 
 After successful verification, the application stores the winning credential encrypted, activates its ISAPI profile, records the identity, and fills missing inventory model, serial number and firmware fields. Existing inventory identity values are not overwritten. Failed passwords are not saved or printed. Live View remains disabled; no reboot, streaming, camera password change or device-side security setting change is performed. ISAPI must already be available on the camera firmware; the command only enables its application-side integration.
 
-Use the one-device option for initial acceptance testing. Unsupported login responses, restricted permissions, certificate failures, or unconfirmed identity require manual inspection. Do not use this command as a recurring scheduler or password guessing tool.
+Use `php artisan cctv:ping --device=123` to refresh the stored monitoring result if it is stale, then use the one-device provisioning option for initial acceptance testing. Unsupported login responses, restricted permissions, certificate failures, or unconfirmed identity require manual inspection. Do not use this command as a recurring scheduler or password guessing tool.
 
 ## Live View (HLS)
 

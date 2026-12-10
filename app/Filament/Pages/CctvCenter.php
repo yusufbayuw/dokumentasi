@@ -4,6 +4,8 @@ namespace App\Filament\Pages;
 
 use App\Filament\Actions\CctvActions;
 use App\Models\Device;
+use App\Services\DeviceHealthService;
+use Illuminate\Database\Eloquent\Builder;
 use App\Support\CctvDevice;
 use App\Support\MenuXlsx;
 use Filament\Pages\Page;
@@ -39,6 +41,14 @@ class CctvCenter extends Page implements HasTable
                 Tables\Columns\TextColumn::make('nama')->label('Kamera')->searchable()->sortable(),
                 Tables\Columns\TextColumn::make('ownerUnit.nama')->label('Unit')->placeholder('—'),
                 Tables\Columns\TextColumn::make('management_ip')->label('IP')->state(fn (Device $record) => $record->ip?->nama ?? $record->managementInterface?->ipAddress?->nama)->placeholder('—'),
+                Tables\Columns\TextColumn::make('ping_health')->label('Ping')
+                    ->state(fn (Device $record) => app(DeviceHealthService::class)->status($record))
+                    ->formatStateUsing(fn (string $state) => app(DeviceHealthService::class)->label($state))
+                    ->badge()->color(fn (string $state) => match ($state) {
+                        'online' => 'success', 'offline' => 'danger', 'stale' => 'warning', default => 'gray',
+                    }),
+                Tables\Columns\TextColumn::make('last_checked_at')->label('Ping terakhir')
+                    ->dateTime('d/m H:i')->placeholder('Belum diperiksa')->sortable()->toggleable(),
                 Tables\Columns\IconColumn::make('cctvProfile.enabled')->label('ISAPI')->boolean()->default(false),
                 Tables\Columns\TextColumn::make('cctvProfile.state')->label('Cek ISAPI terakhir')->badge()->placeholder('Belum diperiksa')
                     ->color(fn ($state) => $state === 'connected' ? 'success' : 'gray'),
@@ -46,6 +56,8 @@ class CctvCenter extends Page implements HasTable
                 Tables\Columns\IconColumn::make('cctvProfile.live_enabled')->label('Live View')->boolean()->default(false),
             ])
             ->filters([
+                Tables\Filters\Filter::make('monitoring_stale')->label('Monitoring stale')
+                    ->query(fn (Builder $query) => DeviceHealthService::staleQuery($query)),
                 Tables\Filters\SelectFilter::make('owner_unit_id')->label('Unit')->relationship('ownerUnit','nama')->searchable()->preload(),
             ])
             ->actions([CctvActions::group()])

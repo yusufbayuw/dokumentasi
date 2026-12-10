@@ -29,7 +29,10 @@ class AppServiceProvider extends ServiceProvider
         Event::listen(\Illuminate\Queue\Events\JobProcessing::class,
             fn () => app(OperationalSettings::class)->enter());
         Event::listen(\Illuminate\Queue\Events\JobProcessed::class,
-            fn () => app(OperationalSettings::class)->leave());
+            function (\Illuminate\Queue\Events\JobProcessed $event): void {
+                \App\Support\OperationalStatus::recordMonitoringWorker($event);
+                app(OperationalSettings::class)->leave();
+            });
         Event::listen(\Illuminate\Queue\Events\JobExceptionOccurred::class,
             fn () => app(OperationalSettings::class)->leave());
 

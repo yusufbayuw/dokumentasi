@@ -21,6 +21,13 @@ return [
         'legacy_type_tokens' => array_values(array_filter(array_map('trim', explode(',', (string) env('FINGERPRINT_LEGACY_TYPE_TOKENS', 'finger'))), fn ($value) => $value !== '')),
         'legacy_reboot_time' => $time('FINGERPRINT_LEGACY_REBOOT_TIME', '03:00'),
     ],
+    'cctv' => [
+        // Server-approved exceptions to the default RFC1918 policy.
+        // The administrator must additionally enable them in Pengaturan.
+        'approved_cidrs' => array_values(array_filter(array_map('trim',
+            explode(',', (string) env('CCTV_APPROVED_CIDRS', ''))))),
+        'additional_cidrs' => [],
+    ],
     'monitoring' => [
         'ping_count' => max(1, min(3, (int) env('CMDB_PING_COUNT', 1))),
         'ping_timeout_seconds' => max(1, min(2, (int) env('CMDB_PING_TIMEOUT_SECONDS', 2))),

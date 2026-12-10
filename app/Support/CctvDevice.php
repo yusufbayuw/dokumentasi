@@ -58,16 +58,70 @@ final class CctvDevice
         abort_unless(self::canManage($device, $user), 403);
     }
 
-    public static function address(Device $device): string
+    public static function inventoryAddress(Device $device): ?string
     {
         $ip = $device->ip?->nama ?? $device->managementInterface?->ipAddress?->nama;
-        // Only RFC1918 inventory IPs; no DNS, loopback, cloud metadata or public targets.
-        if (! is_string($ip) || ! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            throw new RuntimeException('IP management CCTV belum valid.');
+
+        return is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? $ip : null;
+    }
+
+    public static function approvedCidrs(): array
+    {
+        $approved = [];
+        foreach ((array) config('cmdb.cctv.approved_cidrs', []) as $entry) {
+            if (! is_string($entry) || ! preg_match('~\A([0-9.]+)/([0-9]{1,2})\z~D', $entry, $parts)
+                || ! filter_var($parts[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                continue;
+            }
+            $prefix = (int) $parts[2];
+            // Exceptions must be specific; never permit arbitrary internet ranges.
+            if ($prefix < 16 || $prefix > 32) {
+                continue;
+            }
+            $cidr = Ipv4Cidr::from($parts[1], $prefix);
+            if ($cidr->network !== $parts[1] || $entry !== $cidr->network.'/'.$prefix) {
+                continue;
+            }
+            foreach (['0.0.0.0/8','127.0.0.0/8','169.254.0.0/16','224.0.0.0/3'] as $blocked) {
+                [$network, $bits] = explode('/', $blocked);
+                if ($cidr->overlaps(Ipv4Cidr::from($network, (int) $bits))) {
+                    continue 2;
+                }
+            }
+            $approved[] = $entry;
+        }
+
+        return array_values(array_unique($approved));
+    }
+
+    public static function allowsAddress(?string $ip): bool
+    {
+        if ($ip === null || ! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            return false;
         }
         $octets = array_map('intval', explode('.', $ip));
-        if (! ($octets[0] === 10 || ($octets[0] === 172 && $octets[1] >= 16 && $octets[1] <= 31) || ($octets[0] === 192 && $octets[1] === 168))) {
-            throw new RuntimeException('ISAPI hanya diizinkan untuk IP privat jaringan lokal.');
+        if ($octets[0] === 10 || ($octets[0] === 172 && $octets[1] >= 16 && $octets[1] <= 31)
+            || ($octets[0] === 192 && $octets[1] === 168)) {
+            return true;
+        }
+        foreach (array_intersect(self::approvedCidrs(), (array) config('cmdb.cctv.additional_cidrs', [])) as $entry) {
+            [$network, $prefix] = explode('/', $entry);
+            if (Ipv4Cidr::from($network, (int) $prefix)->contains($ip)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static function address(Device $device): string
+    {
+        $ip = self::inventoryAddress($device);
+        if ($ip === null) {
+            throw new RuntimeException('IP management CCTV belum valid.');
+        }
+        if (! self::allowsAddress($ip)) {
+            throw new RuntimeException('IP CCTV di luar subnet yang diizinkan. Periksa Pengaturan > CCTV dan persetujuan server.');
         }
 
         return $ip;

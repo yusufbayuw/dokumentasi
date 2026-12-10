@@ -1,6 +1,6 @@
 # Konfigurasi instalasi dan operasional
 
-Buka **Administrator → Pengaturan**. Halaman existing menggunakan formulir Filament dengan tab Umum, Monitoring, Kualitas & Insiden, SNMP, Fingerprint, dan AAA & RADIUS. Super admin aktif dengan izin `view_any_pengaturan` dapat membaca; izin `update_pengaturan` juga diperlukan untuk Simpan dan Impor.
+Buka **Administrator → Pengaturan**. Halaman existing menggunakan formulir Filament dengan tab Umum, CCTV, Monitoring, Kualitas & Insiden, SNMP, Fingerprint, dan AAA & RADIUS. Super admin aktif dengan izin `view_any_pengaturan` dapat membaca; izin `update_pengaturan` juga diperlukan untuk Simpan dan Impor.
 
 Pengaturan operasional tersimpan di tabel `pengaturans` existing dengan nama kunci `runtime.*`. Urutan pembacaan: nilai UI (database) → default instalasi dari `.env` → default aplikasi. Jika nilai dikembalikan sama dengan default server, override dihapus. Tidak ada tabel, migration, role, permission, worker atau menu baru. Record lama tanpa prefix tidak dipakai dan tidak muncul pada formulir.
 
@@ -29,6 +29,10 @@ Tabel berikut mendokumentasikan default instalasi. Semua parameter operasional d
 | APP_TIMEZONE | Asia/Jakarta |
 
 Logo/favicon dapat diganti melalui **Unggah logo / favicon** pada halaman Pengaturan. Pilih jenis aset dan unggah PNG, JPEG, atau WebP (maksimal 1 MiB dan 2048 × 2048 piksel); tombol Unggah & terapkan langsung menyimpan aset yang dipilih tanpa mengubah pengaturan lain. Simpan perubahan formulir lainnya sebelum unggah. Aset diproses ulang menjadi PNG dengan GD, disimpan di storage/app/branding, dan disajikan melalui rute gambar terbatas tanpa memerlukan storage:link. Path aset deployment existing tetap didukung. Backup juga folder storage/app/branding; file ekspor XLSX hanya menyimpan referensi aset, bukan isi gambar. File gambar yang pernah digunakan dipertahankan untuk pemulihan; kelola retensinya bersama backup. Zona waktu UI mengendalikan jadwal, laporan PDF dan konversi jam fingerprint, bukan zona waktu penyimpanan timestamp database. Periksa jadwal dan jam mesin jika mengubah zona waktu.
+
+## CCTV
+
+RFC1918 tetap diizinkan secara default. Operator server dapat menyetujui subnet internal non-RFC1918 yang spesifik melalui `CCTV_APPROVED_CIDRS` (kosong secara default; CIDR canonical /16–/32), setelah memastikan routing dan pembatasan akses keluar menuju VLAN CCTV, bukan internet. Setelah batas keamanan tersebut diterapkan, super admin dapat memilih subset melalui tab **CCTV → Allowed CCTV CIDR tambahan**; perubahan UI tidak perlu restart. CIDR yang tidak disetujui, loopback, link-local dan multicast ditolak. Lihat [CCTV-ISAPI.md](CCTV-ISAPI.md).
 
 ## Fingerprint
 

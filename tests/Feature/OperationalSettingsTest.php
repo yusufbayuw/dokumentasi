@@ -279,4 +279,40 @@ class OperationalSettingsTest extends TestCase
         $settings->leave();
         $this->assertSame(0,DB::table('pengaturans')->count());
     }
+    public function test_cctv_cidr_requires_server_approval_and_ui_opt_in(): void
+    {
+        config(['cmdb.cctv.approved_cidrs'=>['198.51.100.0/24','169.254.0.0/16','0.0.0.0/0','198.51.100.12/24'],
+            'cmdb.cctv.additional_cidrs'=>[]]);
+        $settings = app(OperationalSettings::class);
+        $this->assertSame(['198.51.100.0/24'],\App\Support\CctvDevice::approvedCidrs());
+        $this->assertFalse(\App\Support\CctvDevice::allowsAddress('198.51.100.12'));
+        $this->assertTrue(\App\Support\CctvDevice::allowsAddress('10.0.0.1'));
+
+        $data = $settings->formData();
+        $field = 'cmdb__cctv__additional_cidrs';
+        try {
+            $settings->save($this->admin,array_replace($data,[$field=>'169.254.0.0/16']));
+            $this->fail('Reserved subnet must never be allowed.');
+        } catch (ValidationException) {
+            $this->assertSame(0,DB::table('pengaturans')->count());
+        }
+
+        Livewire::test(ManagePengaturans::class)->fillForm([$field=>'198.51.100.0/24'])
+            ->call('save')->assertHasNoFormErrors();
+        $settings->enter();
+        try {
+            $this->assertTrue(\App\Support\CctvDevice::allowsAddress('198.51.100.12'));
+            $this->assertFalse(\App\Support\CctvDevice::allowsAddress('203.0.113.12'));
+            config(['cmdb.cctv.approved_cidrs'=>[]]);
+            $this->assertFalse(\App\Support\CctvDevice::allowsAddress('198.51.100.12'));
+        } finally {
+            $settings->leave();
+        }
+        $settings->enter();
+        try {
+            $this->assertSame([],config('cmdb.cctv.additional_cidrs'));
+        } finally {
+            $settings->leave();
+        }
+    }
 }

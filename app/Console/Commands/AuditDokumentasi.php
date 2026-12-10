@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Services\CmdbDataQualityService;
+use App\Support\OperationalStatus;
 use Illuminate\Console\Command;
 
 class AuditDokumentasi extends Command
@@ -16,10 +17,16 @@ class AuditDokumentasi extends Command
     public function handle(CmdbDataQualityService $service): int
     {
         $issues = collect($service->issues());
+        $operations = [
+            'Scheduler' => OperationalStatus::schedulerObservation(),
+            'Worker monitoring' => OperationalStatus::monitoringWorkerObservation(),
+            'Ping terakhir' => OperationalStatus::latestPingObservation(),
+        ];
 
         if ($this->option('json')) {
             $this->line(json_encode([
                 'summary' => $issues->all(),
+                'operations' => $operations,
                 'generated_at' => now()->toIso8601String(),
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
@@ -30,6 +37,9 @@ class AuditDokumentasi extends Command
         $this->info('Audit '.config('app.name'));
         $this->line('Mode read-only. Tidak ada data yang diubah.');
         $this->newLine();
+        $this->table(['Operasional','Status','Keterangan'], collect($operations)->map(
+            fn (array $state, string $name): array => [$name, $state['label'], $state['description']]
+        )->values()->all());
 
         $this->table(
             ['Severity', 'Pemeriksaan', 'Jumlah'],

@@ -19,7 +19,7 @@ class CctvPassword extends Command
     private const LABELS = [
         'ready' => 'Target', 'configured' => 'Kredensial sudah tersimpan',
         'offline' => 'Offline', 'stale' => 'Ping kedaluwarsa', 'disabled' => 'Monitoring nonaktif',
-        'unknown' => 'Status ping belum diketahui', 'invalid_ip' => 'IP management tidak valid/privat',
+        'unknown' => 'Status ping belum diketahui', 'invalid_ip' => 'IP management tidak valid/diizinkan',
         'no_current_ping' => 'Belum ada ping online terbaru untuk IP ini',
         'duplicate' => 'IP CCTV duplikat', 'cooldown' => 'Dalam masa jeda percobaan',
         'saved' => 'ISAPI aktif; kredensial terenkripsi tersimpan',

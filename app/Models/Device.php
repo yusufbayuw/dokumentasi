@@ -73,8 +73,7 @@ class Device extends Model
     public function managementInterface(): HasOne
     {
         return $this->hasOne(DeviceInterface::class, 'device_id', 'id')
-            ->where('is_management', true)
-            ->latestOfMany();
+            ->ofMany(['id' => 'max'], fn ($query) => $query->where('is_management', true));
     }
 
     public function snmpSnapshots(): HasMany
