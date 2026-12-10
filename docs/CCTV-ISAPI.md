@@ -9,6 +9,26 @@ The existing device inventory is the single source of truth. Types named CCTV, C
 3. Test Connection reads identity. Refresh detail reads supported sections (identity, status, time, NTP, video SD/HD, image, capabilities). Unsupported endpoints are displayed rather than assumed to work. Device clocks in NTP mode are not switched to manual automatically.
 4. Operations are explicit, confirmed, and logged. Changes preserve existing XML fields and require a positive camera ResponseStatus. Video settings and NTP fields vary by model/firmware; check the returned status and refresh after a change. No automatic reboot, camera credential export, or video recording.
 
+## Initial credential provisioning (Artisan)
+
+Run only as an authorized server administrator on the application server with access to the organization's CCTV VLAN. Apply the database migration first.
+
+```sh
+php artisan cctv:password --dry-run
+php artisan cctv:password --device=123
+php artisan cctv:password
+```
+
+Dry-run reads the existing inventory and monitoring history without contacting cameras, pinging, or changing database records. The real command previews targets, prompts for the username (default `admin`), protocol and port for cameras without profiles, and up to three already-known passwords using hidden input. Leave the next password blank when finished and confirm the authorized operation. Use an interactive terminal; there are no password command-line options or unattended execution.
+
+Only cameras with current online ICMP results for their current private management IP are eligible. Offline/stale/unmonitored devices, duplicate camera IPs, existing ISAPI credential records, and addresses in cooldown are skipped. Existing profiles retain their connection settings. New profiles default to HTTPS with certificate verification; HTTP may be explicitly selected for a trusted isolated LAN. No automatic protocol downgrade or certificate bypass occurs.
+
+The command validates credentials using Digest authentication and requires a positive ISAPI login response plus readable device identity. It processes cameras sequentially, stops on unknown errors or lockout indicators, and proceeds to another supplied password only when the camera explicitly reports an unlocked account with more than two remaining attempts. A database-backed cooldown of at least one hour per IP prevents repeated provisioning runs; longer reported lock durations are respected within the supported timestamp range. This cannot guarantee that a camera's own account lockout policy will never trigger.
+
+After successful verification, the application stores the winning credential encrypted, activates its ISAPI profile, records the identity, and fills missing inventory model, serial number and firmware fields. Existing inventory identity values are not overwritten. Failed passwords are not saved or printed. Live View remains disabled; no reboot, streaming, camera password change or device-side security setting change is performed. ISAPI must already be available on the camera firmware; the command only enables its application-side integration.
+
+Use the one-device option for initial acceptance testing. Unsupported login responses, restricted permissions, certificate failures, or unconfirmed identity require manual inspection. Do not use this command as a recurring scheduler or password guessing tool.
+
 ## Live View (HLS)
 
 Install a dedicated MediaMTX release (v1.22.1 tested; later versions must support the same v3 path config API) **on the same server as Laravel**, where the server can reach the CCTV VLAN by TCP 554 and the chosen ISAPI port. Download the correct architecture from the official release page (https://github.com/bluenviron/mediamtx/releases), verify its release checksum. Do not expose API 9997 or HLS 8888 publicly. Use a private localhost instance, not the public/shared MediaMTX instance.

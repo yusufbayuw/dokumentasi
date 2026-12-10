@@ -175,15 +175,82 @@ final class CctvIsapi
         }
     }
 
+    /**
+     * Verify a credential explicitly supplied by the server administrator.
+     * Never infer success from an HTTP 200 alone, and never continue guessing
+     * when the camera does not disclose a safe remaining login budget.
+     */
+    public function verifyCredential(Device $device, CctvProfile $p, string $username, #[\SensitiveParameter] string $password): array
+    {
+        try {
+            [$status, $body] = $this->credentialRequest($device, $p, 'GET', '/ISAPI/Security/userCheck', $username, $password);
+            $doc = $this->parse($body);
+            if ($doc->documentElement?->localName !== 'userCheck') {
+                return ['state' => 'unconfirmed'];
+            }
+
+            $value = trim($this->field($doc, 'statusValue')?->textContent ?? '');
+            $lock = strtolower(trim($this->field($doc, 'lockStatus')?->textContent ?? ''));
+            $remaining = trim($this->field($doc, 'retryLoginTime')?->textContent ?? '');
+            $unlock = trim($this->field($doc, 'unlockTime')?->textContent ?? '');
+
+            if (in_array($lock, ['locked', 'lock'], true)) {
+                return ['state' => 'locked', 'unlock_seconds' => ctype_digit($unlock) ? (int) $unlock : 0];
+            }
+            if ($status === 401 && $value === '401') {
+                return ['state' => 'rejected',
+                    'can_continue' => $lock === 'unlock' && ctype_digit($remaining) && (int) $remaining > 2];
+            }
+            if ($status !== 200 || $value !== '200'
+                || strtolower(trim($this->field($doc, 'isActivated')?->textContent ?? '')) === 'false') {
+                return ['state' => 'unconfirmed'];
+            }
+
+            [$infoStatus, $infoBody] = $this->credentialRequest($device, $p, 'GET', self::INFO, $username, $password);
+            $info = $this->parse($infoBody);
+            if ($infoStatus !== 200 || $info->documentElement?->localName !== 'DeviceInfo') {
+                return ['state' => 'unconfirmed'];
+            }
+            $identity = $this->fields($info, ['deviceName','model','serialNumber','firmwareVersion','macAddress']);
+            if (! filled($identity['model'] ?? null) && ! filled($identity['serialNumber'] ?? null)) {
+                return ['state' => 'unconfirmed'];
+            }
+
+            return ['state' => 'verified', 'identity' => $identity];
+        } catch (Throwable) {
+            // Do not reveal response bodies, exception context, or credentials.
+            return ['state' => 'unconfirmed'];
+        }
+    }
+
     private function request(Device $device, CctvProfile $p, string $method, string $path, ?string $xml = null, int $limit = 524288): string
     {
         try {
-            $ip = CctvDevice::address($device);
             $credential = CctvDevice::credential($device);
+            [$status, $body] = $this->credentialRequest($device, $p, $method, $path, $credential->username, $credential->secret, $xml, $limit);
+            if ($status < 200 || $status >= 300) {
+                throw new CctvProtocolException(match ($status) {
+                    401, 403 => 'Autentikasi atau izin kamera ditolak.',
+                    404, 405, 501 => 'Endpoint tidak didukung kamera.',
+                    default => 'Respons kamera gagal (HTTP '.$status.').',
+                });
+            }
+            return $body;
+        } catch (CctvProtocolException $e) {
+            throw $e;
+        } catch (Throwable) {
+            throw new CctvProtocolException('Koneksi ISAPI gagal. Periksa IP, port, TLS, kredensial dan jaringan.');
+        }
+    }
+
+    private function credentialRequest(Device $device, CctvProfile $p, string $method, string $path, string $username, #[\SensitiveParameter] string $password, ?string $xml = null, int $limit = 524288): array
+    {
+        try {
+            $ip = CctvDevice::address($device);
             if (! in_array($p->scheme, ['http','https'], true) || $p->port < 1 || $p->port > 65535) {
                 throw new CctvProtocolException('Konfigurasi endpoint tidak valid.');
             }
-            $client = Http::withDigestAuth($credential->username, $credential->secret)
+            $client = Http::withDigestAuth($username, $password)
                 ->connectTimeout(2)->timeout(4)->withOptions([
                     'allow_redirects' => false, 'proxy' => '', 'verify' => $p->verify_tls,
                     'progress' => static function ($total, $downloaded) use ($limit): void {
@@ -196,13 +263,6 @@ final class CctvIsapi
                 $client->withBody($xml, 'application/xml');
             }
             $response = $client->send($method, $p->scheme.'://'.$ip.':'.$p->port.$path);
-            if (! $response->successful()) {
-                throw new CctvProtocolException(match ($response->status()) {
-                    401, 403 => 'Autentikasi atau izin kamera ditolak.',
-                    404, 405, 501 => 'Endpoint tidak didukung kamera.',
-                    default => 'Respons kamera gagal (HTTP '.$response->status().').',
-                });
-            }
             $stream = $response->toPsrResponse()->getBody();
             try {
                 $body = '';
@@ -216,7 +276,7 @@ final class CctvIsapi
                 if (! $stream->eof() || strlen($body) > $limit) {
                     throw new CctvProtocolException('Respons kamera terlalu besar atau tidak lengkap.');
                 }
-                return $body;
+                return [$response->status(), $body];
             } finally {
                 $stream->close();
             }

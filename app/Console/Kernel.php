@@ -16,7 +16,7 @@ class Kernel extends ConsoleKernel
 {
     private function withOperationalSettings(string $command, \Closure $run)
     {
-        if (! in_array($command, ['schedule:run','schedule:list','dokumentasi:audit'], true)) {
+        if (! in_array($command, ['schedule:run','schedule:list','dokumentasi:audit','cctv:password'], true)) {
             return $run();
         }
         $this->bootstrap();
