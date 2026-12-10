@@ -1,0 +1,388 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Pages\CctvCenter;
+use App\Filament\Pages\CctvOperations;
+use App\Filament\Pages\CctvViewGroups;
+use App\Filament\Pages\NvrCenter;
+use App\Jobs\ProcessCctvOperation;
+use App\Models\CctvOperation;
+use App\Models\CctvProfile;
+use App\Models\CctvViewGroup;
+use App\Models\Device;
+use App\Models\DeviceCredential;
+use App\Models\User;
+use App\Services\CctvFleetService;
+use App\Services\CctvIsapi;
+use App\Services\CctvSettings;
+use App\Services\ServerClockHealth;
+use App\Support\CctvDevice;
+use App\Support\CctvGroups;
+use App\Support\CctvHealth;
+use App\Support\CctvRecorderHealth;
+use Filament\Facades\Filament;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
+use Mockery;
+use Spatie\Permission\Models\Role;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Tests\TestCase;
+
+class CctvOperationsTest extends TestCase
+{
+    private User $admin;
+    private int $cameraType;
+    private int $recorderType;
+    private int $network;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['database.default'=>'sqlite','database.connections.sqlite.database'=>':memory:',
+            'cache.default'=>'array','queue.default'=>'database','cmdb.cctv.health_enabled'=>false,
+            'cmdb.cctv.alerts_enabled'=>false,'cmdb.cctv.health_interval_minutes'=>120,
+            'cmdb.cctv.health_max_per_cycle'=>1]);
+        DB::purge('sqlite');
+        Artisan::call('migrate',['--force'=>true]);
+        $this->admin = User::create(['name'=>'CCTV QA','username'=>'cctv-ops-qa','is_active'=>true]);
+        $this->admin->assignRole(Role::findOrCreate('super_admin','web'));
+        $this->actingAs($this->admin);
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        $this->cameraType = DB::table('type_devices')->insertGetId(['nama'=>'IP Camera','kode'=>'CAM','keterangan'=>'QA']);
+        $this->recorderType = DB::table('type_devices')->insertGetId(['nama'=>'CCTV NVR','kode'=>'NVR','keterangan'=>'QA']);
+        $this->network = DB::table('networks')->insertGetId(['address'=>'192.168.42.0','netmask'=>'255.255.255.0','netmask_original'=>24,
+            'network'=>'192.168.42.0','broadcast'=>'192.168.42.255','hostMin'=>'192.168.42.1','hostMax'=>'192.168.42.254','hostPerNet'=>'254']);
+        Queue::fake([ProcessCctvOperation::class]);
+        Http::preventStrayRequests();
+        $clock = Mockery::mock(ServerClockHealth::class);
+        $clock->shouldReceive('status')->andReturn(['synchronized'=>true,'message'=>'Synthetic']);
+        $clock->shouldReceive('assertSynchronized')->andReturnNull();
+        $this->app->instance(ServerClockHealth::class,$clock);
+    }
+
+    private function camera(int $suffix, bool $recorder = false, array $profile = [], array $device = []): Device
+    {
+        $ip = DB::table('ip_addresses')->insertGetId(['network_id'=>$this->network,'nama'=>'192.168.42.'.$suffix,'status'=>true]);
+        $d = Device::findOrFail(DB::table('devices')->insertGetId(array_replace([
+            'nama'=>($recorder?'NVR ':'Camera ').$suffix,'type_device_id'=>$recorder?$this->recorderType:$this->cameraType,
+            'ip_address_id'=>$ip,'monitoring_enabled'=>true,'monitoring_status'=>'online','last_checked_at'=>now(),
+        ],$device)));
+        CctvProfile::create(array_replace([
+            'device_id'=>$d->id,'enabled'=>true,'live_enabled'=>!$recorder,'scheme'=>'http','port'=>80,
+            'verify_tls'=>true,'rtsp_port'=>554,'channel'=>1,'revision'=>(string)Str::uuid(),
+            'summary'=>['identity'=>['model'=>'QA']], 'state'=>'connected','checked_at'=>now(),
+        ],$profile));
+        $credential = new DeviceCredential(['device_id'=>$d->id,'credential_type'=>'cctv-isapi']);
+        $credential->username='synthetic-user';
+        $credential->secret='synthetic-password';
+        $credential->save();
+        return $d->fresh();
+    }
+
+    private function fleet(): CctvFleetService
+    {
+        return app(CctvFleetService::class);
+    }
+
+    private function runItem(CctvOperation $item): void
+    {
+        (new ProcessCctvOperation($item->id))->handle($this->fleet(),app(CctvIsapi::class));
+    }
+
+    public function test_bulk_check_is_queued_idempotent_and_measures_clock_without_writes(): void
+    {
+        $d = $this->camera(10);
+        $time = gmdate('Y-m-d\TH:i:s\Z',time()+120);
+        Http::fake([
+            'http://192.168.42.10/ISAPI/System/deviceInfo'=>Http::response('<DeviceInfo><model>QA-camera</model></DeviceInfo>'),
+            'http://192.168.42.10/ISAPI/System/time'=>Http::response('<Time><localTime>'.$time.'</localTime></Time>'),
+        ]);
+        $result = $this->fleet()->start('check',$this->admin,[$d->id]);
+        $this->assertSame(1,$result['queued']);
+        $this->assertSame(0,$this->fleet()->start('check',$this->admin,[$d->id])['queued']);
+        Queue::assertPushed(ProcessCctvOperation::class,1);
+        Http::assertNothingSent();
+        $item = CctvOperation::where('batch_id',$result['batch'])->sole();
+        $this->runItem($item);
+        $this->assertSame('success',$item->fresh()->status);
+        $this->assertGreaterThan(100,CctvHealth::drift($d->fresh()));
+        $this->assertSame(1,CctvHealth::snapshot()['drift']);
+        $this->runItem($item);
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn ($r)=>$r->method()!=='GET');
+    }
+
+    public function test_scheduled_health_is_opt_in_bounded_and_stops_after_failed_auth(): void
+    {
+        $a = $this->camera(11,false,['checked_at'=>now()->subHours(3)]);
+        $b = $this->camera(12,false,['checked_at'=>now()->subHours(3)]);
+        Http::fake(['http://192.168.42.11/ISAPI/System/deviceInfo'=>Http::response('',401)]);
+        $this->fleet()->tick();
+        Queue::assertNothingPushed();
+        config(['cmdb.cctv.health_enabled'=>true]);
+        $this->fleet()->tick();
+        $this->assertSame(1,CctvOperation::count());
+        $item = CctvOperation::sole();
+        $this->assertSame($a->id,$item->device_id);
+        $this->assertSame('scheduled',$item->source);
+        $this->runItem($item);
+        $this->assertSame('failed',$item->fresh()->status);
+        $this->assertSame('failed',CctvHealth::isapi($a->fresh()));
+        Http::assertSentCount(1);
+        $this->fleet()->tick();
+        $this->assertSame(2,CctvOperation::count());
+        $this->assertSame($b->id,CctvOperation::orderByDesc('id')->first()->device_id);
+        $this->travel(3)->hours();
+        $a->forceFill(['last_checked_at'=>now()])->save();
+        $this->fleet()->tick();
+        $this->assertSame(1,CctvOperation::where('device_id',$a->id)->count());
+    }
+
+    public function test_queued_job_revalidates_actor_revision_and_scheduled_opt_in(): void
+    {
+        $a = $this->camera(13);
+        $b = $this->camera(14);
+        $this->fleet()->start('check',$this->admin,[$a->id,$b->id]);
+        $a->cctvProfile->update(['revision'=>(string)Str::uuid()]);
+        $item = CctvOperation::where('device_id',$a->id)->sole();
+        $this->runItem($item);
+        $this->assertSame('skipped',$item->fresh()->status);
+        $this->admin->removeRole('super_admin');
+        $item = CctvOperation::where('device_id',$b->id)->sole();
+        $this->runItem($item);
+        $this->assertSame('skipped',$item->fresh()->status);
+        Http::assertNothingSent();
+    }
+
+    public function test_reboot_is_explicit_staggered_and_not_repeated_on_delayed_delivery(): void
+    {
+        $a = $this->camera(15);
+        $b = $this->camera(16);
+        try {
+            $this->fleet()->start('reboot',$this->admin);
+            $this->fail('Reboot all without selected IDs must fail.');
+        } catch (ValidationException) {}
+        Http::fake(['http://192.168.42.15/ISAPI/System/reboot'=>Http::response('<ResponseStatus><statusCode>1</statusCode></ResponseStatus>')]);
+        $this->assertSame(2,$this->fleet()->start('reboot',$this->admin,[$a->id,$b->id])['queued']);
+        $one = CctvOperation::where('device_id',$a->id)->sole();
+        $two = CctvOperation::where('device_id',$b->id)->sole();
+        $this->assertGreaterThanOrEqual(20,$two->available_at->timestamp-$one->available_at->timestamp);
+        $this->runItem($two);
+        $this->assertSame('queued',$two->fresh()->status);
+        $this->travel(21)->seconds();
+        $this->runItem($one->fresh());
+        $this->runItem($two->fresh());
+        $this->assertSame('sent',$one->fresh()->status);
+        $this->assertSame('skipped',$two->fresh()->status);
+        $this->runItem($one->fresh());
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($r)=>$r->method()==='PUT');
+    }
+
+    public function test_clock_sync_does_not_send_when_server_clock_is_untrusted(): void
+    {
+        $d = $this->camera(17);
+        $clock = Mockery::mock(ServerClockHealth::class);
+        $clock->shouldReceive('assertSynchronized')->andThrow(new \App\Support\ServerClockUntrusted('Untrusted'));
+        $this->app->instance(ServerClockHealth::class,$clock);
+        $this->fleet()->start('clock',$this->admin,[$d->id]);
+        $item = CctvOperation::sole();
+        $this->runItem($item);
+        $this->assertSame('skipped',$item->fresh()->status);
+        Http::assertNothingSent();
+    }
+
+    public function test_duplicate_endpoint_and_stale_queue_are_not_contacted(): void
+    {
+        $a = $this->camera(18);
+        $b = $this->camera(19,false,[],['ip_address_id'=>$a->ip_address_id]);
+        $this->assertSame(0,$this->fleet()->start('check',$this->admin,[$a->id,$b->id])['queued']);
+        $c = $this->camera(20);
+        $this->fleet()->start('check',$this->admin,[$c->id]);
+        $item = CctvOperation::sole();
+        $item->update(['available_at'=>now()->subHours(2)]);
+        $this->fleet()->tick();
+        $this->assertSame('skipped',$item->fresh()->status);
+        $this->runItem($item->fresh());
+        Http::assertNothingSent();
+    }
+
+    public function test_saved_view_groups_are_private_and_revalidate_current_cameras(): void
+    {
+        $a = $this->camera(21);
+        $b = $this->camera(22);
+        $nvr = $this->camera(23,true);
+        $group = CctvGroups::save($this->admin,['name'=>'Gedung A','device_ids'=>[$b->id,$a->id]]);
+        $this->assertSame([$b->id,$a->id],CctvGroups::open($this->admin,$group));
+        $a->cctvProfile->update(['live_enabled'=>false]);
+        $this->assertSame([$b->id],CctvGroups::open($this->admin,$group));
+        try {
+            CctvGroups::save($this->admin,['name'=>'Invalid','device_ids'=>[$nvr->id]]);
+            $this->fail('NVR is not a live view camera.');
+        } catch (ValidationException) {}
+        $other = User::create(['name'=>'Other QA','username'=>'cctv-other-qa','is_active'=>true]);
+        $other->assignRole('super_admin');
+        try {
+            CctvGroups::open($other,$group);
+            $this->fail('Group belongs to another admin.');
+        } catch (HttpException $e) {
+            $this->assertSame(403,$e->getStatusCode());
+        }
+        Livewire::test(CctvViewGroups::class)->assertCanSeeTableRecords([$group]);
+        $this->actingAs($other);
+        Livewire::test(CctvViewGroups::class)->assertCanNotSeeTableRecords([$group]);
+        Http::assertNothingSent();
+    }
+
+    public function test_nvr_read_only_storage_and_recording_status_are_allowlisted(): void
+    {
+        $d = $this->camera(24,true);
+        Http::fake([
+            'http://192.168.42.24/ISAPI/System/deviceInfo'=>Http::response('<DeviceInfo><model>DS-NVR-QA</model><password>ignore</password></DeviceInfo>'),
+            'http://192.168.42.24/ISAPI/ContentMgmt/Storage/hdd'=>Http::response('<hddList><hdd><id>1</id><status>ok</status><capacity>1048576</capacity><freeSpace>524288</freeSpace><hddPath>ignore</hddPath></hdd><hdd><id>2</id><status>error</status><capacity>1048576</capacity><freeSpace>0</freeSpace></hdd></hddList>'),
+            'http://192.168.42.24/ISAPI/ContentMgmt/InputProxy/channels/status'=>Http::response('<InputProxyChannelStatusList><InputProxyChannelStatus><id>1</id><online>true</online><srcLogin>ignore</srcLogin></InputProxyChannelStatus><InputProxyChannelStatus><id>2</id><online>false</online></InputProxyChannelStatus></InputProxyChannelStatusList>'),
+            'http://192.168.42.24/ISAPI/System/workingstatus/chanStatus?format=json'=>Http::response(['ChanStatus'=>[
+                ['chanNo'=>1,'record'=>1,'recordStatus'=>0],['chanNo'=>2,'record'=>0,'recordStatus'=>1,'secret'=>'ignore'],
+            ]]),
+        ]);
+        $this->assertFalse(CctvDevice::supported($d));
+        $this->assertTrue(CctvDevice::isRecorder($d));
+        $this->assertSame(0,$this->fleet()->start('check',$this->admin,[$d->id])['queued']);
+        $this->assertSame(1,$this->fleet()->start('recorder',$this->admin,[$d->id])['queued']);
+        $this->runItem(CctvOperation::sole());
+        $s = CctvRecorderHealth::summary($d->fresh());
+        $this->assertSame('problem',$s['storage']);
+        $this->assertEquals(2097152,$s['capacity_mb']);
+        $this->assertSame(1,$s['online']);
+        $this->assertSame(1,$s['recording']);
+        $this->assertSame(1,$s['recording_faults']);
+        $this->assertStringNotContainsString('ignore',json_encode($d->fresh()->cctvProfile->summary));
+        $this->assertSame(1,CctvHealth::snapshot()['nvr_issues']);
+        Http::assertSentCount(4);
+        Http::assertNotSent(fn ($r)=>$r->method()!=='GET');
+        $this->get(route('cctv.snapshot',['device'=>$d]))->assertForbidden();
+        Livewire::test(NvrCenter::class)->assertSee('NVR 24')->mountTableAction('details',$d)
+            ->assertSee('DS-NVR-QA')->assertSee('Exception HDD',false);
+    }
+
+    public function test_nvr_unsupported_data_does_not_report_health_and_auth_failure_stops(): void
+    {
+        $d = $this->camera(25,true);
+        Http::fake([
+            'http://192.168.42.25/ISAPI/System/deviceInfo'=>Http::sequence()
+                ->push('<DeviceInfo><model>QA-NVR</model></DeviceInfo>')
+                ->push('<DeviceInfo><model>QA-NVR</model></DeviceInfo>'),
+            'http://192.168.42.25/ISAPI/ContentMgmt/Storage/hdd'=>Http::sequence()->push('',404)->push('',401),
+            'http://192.168.42.25/ISAPI/ContentMgmt/InputProxy/channels/status'=>Http::response('',404),
+            'http://192.168.42.25/ISAPI/System/workingstatus/chanStatus?format=json'=>Http::response('',404),
+        ]);
+        app(CctvIsapi::class)->inspectRecorder($d,$this->admin);
+        $s = CctvRecorderHealth::summary($d->fresh());
+        $this->assertSame('unknown',$s['storage']);
+        $this->assertNull($s['capacity_mb']);
+        $this->assertNull($s['recording_faults']);
+        Http::assertSentCount(4);
+        try {
+            app(CctvIsapi::class)->inspectRecorder($d->fresh(),$this->admin);
+            $this->fail('NVR must stop after auth failure.');
+        } catch (\App\Support\CctvProtocolException) {}
+        $this->assertSame('failed',CctvHealth::isapi($d->fresh()));
+        Http::assertSentCount(6);
+    }
+
+    public function test_nvr_settings_never_enable_streaming_and_non_admin_cannot_access_pages(): void
+    {
+        $d = $this->camera(26,true);
+        $settings = app(CctvSettings::class);
+        $settings->save($d,$this->admin,array_replace($settings->form($d,$this->admin,true),['live_enabled'=>true]),true);
+        $this->assertFalse($d->fresh()->cctvProfile->live_enabled);
+        $reader = User::create(['name'=>'Reader QA','username'=>'cctv-ops-reader','is_active'=>true]);
+        $this->actingAs($reader);
+        foreach ([CctvCenter::class,CctvViewGroups::class,CctvOperations::class,NvrCenter::class] as $page) {
+            Livewire::test($page)->assertForbidden();
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_health_alerts_are_opt_in_and_do_not_repeat_same_incident(): void
+    {
+        config(['queue.default'=>'sync']);
+        $this->camera(27,false,[],['monitoring_status'=>'offline']);
+        CctvHealth::notify();
+        $this->assertSame(0,DB::table('notifications')->count());
+        config(['cmdb.cctv.alerts_enabled'=>true]);
+        CctvHealth::notify();
+        $this->assertSame(1,DB::table('notifications')->count());
+        CctvHealth::notify();
+        $this->assertSame(1,DB::table('notifications')->count());
+        $this->travel(2)->hours();
+        DB::table('devices')->update(['last_checked_at'=>now()]);
+        CctvHealth::notify();
+        $this->assertSame(1,DB::table('notifications')->count());
+    }
+
+    public function test_auto_job_rechecks_toggle_and_does_not_contact_camera_after_opt_out(): void
+    {
+        $this->camera(28,false,['checked_at'=>now()->subHours(3)]);
+        config(['cmdb.cctv.health_enabled'=>true]);
+        $this->fleet()->tick();
+        $item = CctvOperation::sole();
+        config(['cmdb.cctv.health_enabled'=>false]);
+        $this->runItem($item);
+        $this->assertSame('skipped',$item->fresh()->status);
+        Http::assertNothingSent();
+    }
+
+    public function test_nvr_uses_the_same_bounded_read_only_schedule(): void
+    {
+        $d = $this->camera(29,true,['checked_at'=>now()->subHours(3)]);
+        config(['cmdb.cctv.health_enabled'=>true]);
+        $this->fleet()->tick();
+        $item = CctvOperation::sole();
+        $this->assertSame('recorder',$item->operation);
+        $this->assertSame('scheduled',$item->source);
+        $this->assertSame($d->id,$item->device_id);
+        $this->assertNull($item->requested_by);
+        Http::assertNothingSent();
+    }
+
+    public function test_refresh_details_stops_on_auth_failure_after_identity(): void
+    {
+        $d = $this->camera(30);
+        Http::fake([
+            'http://192.168.42.30/ISAPI/System/deviceInfo'=>Http::response('<DeviceInfo><model>QA</model></DeviceInfo>'),
+            'http://192.168.42.30/ISAPI/System/status'=>Http::response('',401),
+        ]);
+        $this->fleet()->start('details',$this->admin,[$d->id]);
+        $item = CctvOperation::sole();
+        $this->runItem($item);
+        $this->assertSame('failed',$item->fresh()->status);
+        $this->assertSame('failed',CctvHealth::isapi($d->fresh()));
+        Http::assertSentCount(2);
+    }
+
+    public function test_clock_write_is_aborted_when_management_address_changes_during_read(): void
+    {
+        $d = $this->camera(31);
+        $replacement = DB::table('ip_addresses')->insertGetId(['network_id'=>$this->network,'nama'=>'192.168.42.32']);
+        Http::fake([
+            'http://192.168.42.31/ISAPI/System/time'=>function () use ($d,$replacement) {
+                DB::table('devices')->where('id',$d->id)->update(['ip_address_id'=>$replacement]);
+                return Http::response('<Time><timeMode>manual</timeMode><localTime>2026-12-10T09:00:00+07:00</localTime></Time>');
+            },
+        ]);
+        $this->fleet()->start('clock',$this->admin,[$d->id]);
+        $item = CctvOperation::sole();
+        $this->runItem($item);
+        $this->assertSame('uncertain',$item->fresh()->status);
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn ($r)=>$r->method()==='PUT');
+    }
+}

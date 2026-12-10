@@ -22,13 +22,32 @@ final class CctvIsapi
     private const STATUS = '/ISAPI/System/status';
     private const CAPABILITIES = '/ISAPI/System/capabilities';
 
-    public function inspect(Device $device, User $actor, bool $details = false): void
+    public function inspect(Device $device, User $actor, bool $details = false, bool $observeClock = false): void
     {
         CctvDevice::authorize($device, $actor);
+        $this->inspectDevice($device, $actor, $details, $observeClock);
+    }
+
+    /** Server-side scheduled reads only; no actor impersonation or write capability. */
+    public function inspectForMonitoring(Device $device): void
+    {
+        if (! config('cmdb.cctv.health_enabled') || ! CctvDevice::supported($device)
+            || ! $device->cctvProfile?->enabled || $device->cctvProfile->state !== 'connected') {
+            throw new CctvProtocolException('Pemeriksaan otomatis tidak memenuhi syarat.');
+        }
+        $this->inspectDevice($device, null, false, true);
+    }
+
+    private function inspectDevice(Device $device, ?User $actor, bool $details, bool $observeClock): void
+    {
         $p = CctvDevice::profile($device);
         try {
             $info = $this->xml($device, $p, self::INFO, 'DeviceInfo');
-            $summary = ['identity' => $this->fields($info, ['deviceName','model','serialNumber','firmwareVersion','macAddress'])];
+            $identity = $this->fields($info, ['deviceName','model','serialNumber','firmwareVersion','macAddress']);
+            if (! filled($identity['model'] ?? null) && ! filled($identity['serialNumber'] ?? null)) {
+                throw new CctvProtocolException('Identitas kamera tidak terkonfirmasi.');
+            }
+            $summary = ['identity' => $identity];
             if ($details) {
                 $queries = [
                     'health' => [self::STATUS, 'DeviceStatus', ['deviceUpTime','cpuUtilization','memoryUsage']],
@@ -43,11 +62,17 @@ final class CctvIsapi
                     try {
                         $summary[$key] = $this->fields($this->xml($device, $p, $path, $root), $fields);
                     } catch (CctvProtocolException $e) {
+                        $this->throwOnAuthFailure($e);
                         $summary[$key] = ['status' => $e->getMessage()];
                     }
                 }
             } else {
                 $summary = array_replace($p->summary ?? [], $summary);
+            }
+            if ($observeClock) {
+                $summary['clock_observation'] = $this->observeClock($device, $p);
+            } elseif (isset($p->summary['clock_observation']) && $details) {
+                $summary['clock_observation'] = $p->summary['clock_observation'];
             }
             $p->newQuery()->whereKey($p->device_id)->where('revision', $p->revision)
                 ->update(['summary' => json_encode($summary, JSON_INVALID_UTF8_SUBSTITUTE), 'state' => 'connected', 'checked_at' => now()]);
@@ -56,7 +81,100 @@ final class CctvIsapi
                 ->update(['state' => $e->getMessage(), 'checked_at' => now()]);
             throw $e;
         }
-        app(ActivityLogger::class)->log('cctv.inspect', $device, [], ['details' => $details], 'Pemeriksaan ISAPI berhasil.', $actor->id);
+        if ($actor) {
+            app(ActivityLogger::class)->log('cctv.inspect', $device, [], ['details' => $details], 'Pemeriksaan ISAPI berhasil.', $actor->id);
+        }
+    }
+
+    /** Fixed read-only ISAPI endpoints. Never use an NVR as a proxy to another device. */
+    public function inspectRecorder(Device $device, ?User $actor, bool $scheduled = false): void
+    {
+        if ($scheduled) {
+            if ($actor || ! config('cmdb.cctv.health_enabled') || ! CctvDevice::isRecorder($device)
+                || $device->cctvProfile?->state !== 'connected') {
+                throw new CctvProtocolException('Pemeriksaan NVR otomatis tidak memenuhi syarat.');
+            }
+        } else {
+            CctvDevice::authorizeRecorder($device,$actor);
+        }
+        $p = CctvDevice::profile($device);
+        try {
+            $info = $this->xml($device,$p,self::INFO,'DeviceInfo');
+            $identity = $this->fields($info,['deviceName','model','serialNumber','firmwareVersion']);
+            if (! filled($identity['model'] ?? null) && ! filled($identity['serialNumber'] ?? null)) {
+                throw new CctvProtocolException('Identitas NVR tidak terkonfirmasi.');
+            }
+            $data = [
+                'disks'=>null,'channels'=>null,'recording'=>null,
+            ];
+            try {
+                $doc = $this->xml($device,$p,'/ISAPI/ContentMgmt/Storage/hdd','hddList');
+                $data['disks'] = \App\Support\CctvRecorderHealth::disks($doc);
+            } catch (CctvProtocolException $e) {
+                $this->throwOnAuthFailure($e);
+            }
+            try {
+                $doc = $this->xml($device,$p,'/ISAPI/ContentMgmt/InputProxy/channels/status','InputProxyChannelStatusList');
+                $data['channels'] = \App\Support\CctvRecorderHealth::channels($doc);
+            } catch (CctvProtocolException $e) {
+                $this->throwOnAuthFailure($e);
+            }
+            try {
+                $raw = $this->request($device,$p,'GET','/ISAPI/System/workingstatus/chanStatus?format=json');
+                $data['recording'] = \App\Support\CctvRecorderHealth::recording($raw);
+            } catch (CctvProtocolException $e) {
+                $this->throwOnAuthFailure($e);
+            }
+            $summary = ['identity'=>$identity,'recorder'=>$data];
+            $p->newQuery()->whereKey($p->device_id)->where('revision',$p->revision)
+                ->update(['summary'=>json_encode($summary,JSON_INVALID_UTF8_SUBSTITUTE),'state'=>'connected','checked_at'=>now()]);
+        } catch (CctvProtocolException $e) {
+            $p->newQuery()->whereKey($p->device_id)->where('revision',$p->revision)
+                ->update(['state'=>$e->getMessage(),'checked_at'=>now()]);
+            throw $e;
+        }
+        if ($actor) {
+            app(ActivityLogger::class)->log('cctv.nvr_inspect',$device,[],[],'Pemeriksaan NVR baca-saja selesai.',$actor->id);
+        }
+    }
+
+    private function throwOnAuthFailure(CctvProtocolException $e): void
+    {
+        // Abort further requests when authentication/authorization fails.
+        if ($e->getMessage() === 'Autentikasi atau izin kamera ditolak.') {
+            throw $e;
+        }
+    }
+
+    private function observeClock(Device $device, CctvProfile $profile): array
+    {
+        $observation = ['checked_at'=>now()->toISOString(), 'status'=>'unknown'];
+        if (! app(ServerClockHealth::class)->status()['synchronized']) {
+            return array_replace($observation, ['status'=>'untrusted']);
+        }
+        try {
+            $started = microtime(true);
+            $doc = $this->xml($device, $profile, self::TIME, 'Time');
+            $finished = microtime(true);
+            $value = trim($this->field($doc, 'localTime')?->textContent ?? '');
+            if (! preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\z/D', $value)) {
+                return $observation;
+            }
+            $camera = new \DateTimeImmutable($value);
+            if (\DateTimeImmutable::getLastErrors() !== false) {
+                return $observation;
+            }
+            return array_replace($observation, [
+                'status'=>'measured',
+                'seconds'=>(int) round($camera->getTimestamp() - (($started + $finished) / 2)),
+            ]);
+        } catch (CctvProtocolException $e) {
+            $this->throwOnAuthFailure($e);
+            return $observation;
+        } catch (Throwable) {
+            // Unsupported or unreadable time is not evidence of drift.
+            return $observation;
+        }
     }
 
     public function operate(Device $device, User $actor, array $input): void
@@ -166,10 +284,13 @@ final class CctvIsapi
 
     private function write(Device $device, CctvProfile $p, string $path, ?DOMDocument $doc = null): void
     {
-        if (! $p->newQuery()->whereKey($p->device_id)->where('revision', $p->revision)->where('enabled', true)->exists()) {
+        $fresh = $device->fresh();
+        if (! $fresh || ! CctvDevice::supported($fresh)
+            || CctvDevice::inventoryAddress($fresh) !== CctvDevice::inventoryAddress($device)
+            || ! $p->newQuery()->whereKey($p->device_id)->where('revision', $p->revision)->where('enabled', true)->exists()) {
             throw new CctvProtocolException('Konfigurasi berubah. Buka ulang pengelolaan CCTV.');
         }
-        $response = $this->parse($this->request($device, $p, 'PUT', $path, $doc?->saveXML() ?: null));
+        $response = $this->parse($this->request($fresh, $p, 'PUT', $path, $doc?->saveXML() ?: null));
         if ($response->documentElement?->localName !== 'ResponseStatus' || trim($this->field($response, 'statusCode')?->textContent ?? '') !== '1') {
             throw new CctvProtocolException('Kamera tidak mengonfirmasi keberhasilan operasi. Periksa kemampuan dan status perangkat.');
         }

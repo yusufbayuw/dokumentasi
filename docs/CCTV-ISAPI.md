@@ -1,6 +1,6 @@
 # CCTV Center / Hikvision ISAPI
 
-The existing device inventory is the single source of truth. Types named CCTV, Camera, Kamera, CAM or IPCAM (case insensitive, token based) are recognized. Hikvision is the default protocol; compatible devices must expose ISAPI. Existing devices are opt-in and do not receive any network requests automatically.
+The existing device inventory is the single source of truth. Types named CCTV, Camera, Kamera, CAM or IPCAM (case insensitive, token based) are recognized. Hikvision is the default protocol; compatible devices must expose ISAPI. NVR/DVR/XVR types are separated from IP cameras even when their type also contains the word CCTV. Existing devices are opt-in; automated reads are disabled by default.
 
 ## Setup
 
@@ -72,7 +72,33 @@ curl -fsS http://127.0.0.1:9997/v3/config/paths/list
 
 MediaMTX runs without root privileges. The app creates or updates each camera's path at stream start via the private control API. Credentials stay server-side; never publish control API responses or debug logs. Only authenticated active super_admin requests are accepted at the Laravel media endpoints, with same-origin media and no caching. No direct browser access to MediaMTX. The gateway uses RAM for its short HLS buffer; no recordings/transcoding. Configure a compatible H.264 video substream (with AAC or no audio); H.265 browser support is not universal. SD is default, HD optional. Select up to 16 cameras from CCTV Center. Stop a tile or leave the page to release the on-demand stream after the configured idle timeout.
 
-Use HTTPS for the Dokumentasi site. HLS has several seconds of latency; not intended for latency-critical PTZ. NVR playback and PTZ are not included in this phase. CCTV Center XLSX exports non-secret inventory metadata only. Import existing devices through the Perangkat menu; never import camera secrets through XLSX.
+Use HTTPS for the Dokumentasi site. HLS has several seconds of latency; not intended for latency-critical PTZ. NVR playback, recording retrieval and PTZ are not included. CCTV Center XLSX exports non-secret inventory metadata only. Import existing devices through the Perangkat menu; never import camera secrets through XLSX.
+
+## CCTV Operations Center
+
+The CCTV Center dashboard separates current ICMP health, current ISAPI health, stale/unknown observations and Live View configuration. Live View configured is not a playback test. The clock observation compares the camera ISO 8601 timestamp with the worker host midpoint only when the OS reports synchronized time; unsupported time or an untrusted server is not interpreted as zero drift.
+
+The **CCTV Action Group** header provides Check ISAPI All and Refresh Details All (up to 200 enabled cameras per batch). Selected rows support those reads, manual clock synchronization (up to 50) and reboot (up to 16). Reboot requires explicit selected targets and confirmation, recent online ICMP and ISAPI, a 30-minute per-device enqueue cooldown, staggered availability and a shared-cache 20-second fleet spacing guard. If the spacing guard is busy, the camera is skipped rather than retried. Clock synchronization requires trusted server time and manual camera time mode. Writes marked Diterima kamera are acknowledgements, not proof of post-operation recovery. Check the device again after a write; never automatically replay an uncertain reboot or clock command.
+
+The existing asynchronous default queue runs the operation jobs (maximum execution time 50 seconds, one attempt). No new worker connection is required. Use a worker listening to monitoring,default with timeout at least 60 and database retry_after above 60, as in README. Every job rechecks the requesting administrator, device type, allowed address, profile revision, credentials and eligibility. Duplicate endpoints and pending operations are skipped. Riwayat Operasi gives per-device results and batch IDs, filters and XLSX export. Queued work expires after an hour; interrupted work is marked uncertain. Automatic operation history is retained for seven days; other operation history follows the existing monitoring history retention.
+
+### Saved Live View groups
+
+Select 1–16 enabled Live View cameras in the table and choose Simpan kelompok Live View. Alternatively use Kelompok Live View to create, edit, open or delete personal saved groups. The camera picker includes unit and location. Reopening revalidates the current allowed inventory and does not start video automatically. Group deletion never deletes cameras. XLSX supports metadata export, template and validated create-only import (name, camera_ids separated by commas). Groups are scoped to their active super-admin owner.
+
+### Opt-in monitoring and alerts
+
+In Administrator > Pengaturan > CCTV, enable automatic read-only ISAPI checks and optionally enable summary notifications. The default interval is 120 minutes, maximum five cameras/recorders per scheduler minute, clock tolerance 30 seconds. The scheduler uses the existing inventory, recent online ICMP, and previously successful ISAPI profiles. A failed ISAPI observation suspends further automatic probes for that device until a manual successful check. Credentials are never guessed, changed, or exported. No automatic reboot, clock write, stream, or recording is started. Turning automation off prevents queued automatic jobs from contacting devices.
+
+Notifications aggregate offline cameras, ISAPI errors, measured clock drift and NVR errors for active super-admins, at most one new-issue summary per hour. Stale and unsupported results remain explicitly unknown; they are not treated as confirmed outages. The existing scheduler, shared cache and asynchronous worker must be healthy.
+
+### NVR Health (read-only)
+
+Register the actual recorder in Perangkat with a type name or code containing NVR, DVR or XVR. Open CCTV Center > NVR Health, configure the existing management IP and a manually supplied, authorized ISAPI account (read-only privilege where supported), then use Periksa. NVRs cannot be selected by camera password provisioning, camera Live View or camera write operations. The same approved CIDR and TLS rules apply.
+
+For Hikvision-compatible firmware, the collector uses fixed GET endpoints for identity, HDD list, digital channel status, and current recording status. It stores only the needed disk/channel status and numeric capacity data, not raw responses or credentials. NVR detail is shown in a modal. Missing/unsupported/invalid data is unknown, never healthy; empty disk slots are not interpreted as disk failures. A channel not recording at the instant of inspection may be scheduled or motion-triggered; only explicit recording exceptions are flagged. An observed recording state does not establish complete footage, retention, or playback health. The NVR collector supports the same opt-in schedule after a successful manual read. Model-specific compatibility must be verified against physical NVRs before relying on notifications.
+
+Protocol reference: Hikvision Intelligent Security API (General Application) Developer Guide, HDD management and channel status, and Hikvision IP Surveillance API (RaCM Part) User Guide. The implementation does not include disk formatting, NVR channel configuration, playback, retention verification, or retrieval of recorded video.
 
 ## Diagnostics
 

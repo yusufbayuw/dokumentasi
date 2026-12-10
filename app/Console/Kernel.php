@@ -86,6 +86,13 @@ class Kernel extends ConsoleKernel
             ->name('monitor-infrastructure')
             ->withoutOverlapping(10);
 
+        $schedule->call(fn () => app(\App\Services\CctvFleetService::class)->tick())
+            ->name('monitor-cctv-isapi')->everyMinute()->withoutOverlapping(5);
+        $schedule->call(fn () => \App\Support\CctvHealth::notify())
+            ->name('notify-cctv-health')->everyFiveMinutes()->withoutOverlapping(5);
+        $schedule->call(fn () => app(\App\Services\CctvFleetService::class)->prune())
+            ->name('prune-cctv-operations')->dailyAt(config('cmdb.maintenance.prune_monitoring_at'))->withoutOverlapping(10);
+
         // The new quality engine is opt-in and never mutates legacy ICMP health.
         $schedule->job(new DispatchNetworkQuality(), 'network-quality')
             ->everyMinute()
