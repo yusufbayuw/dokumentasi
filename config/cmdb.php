@@ -27,6 +27,11 @@ return [
         'approved_cidrs' => array_values(array_filter(array_map('trim',
             explode(',', (string) env('CCTV_APPROVED_CIDRS', ''))))),
         'additional_cidrs' => [],
+        'health_enabled' => false,
+        'health_interval_minutes' => 120,
+        'health_max_per_cycle' => 5,
+        'clock_tolerance_seconds' => 30,
+        'alerts_enabled' => false,
     ],
     'monitoring' => [
         'ping_count' => max(1, min(3, (int) env('CMDB_PING_COUNT', 1))),

@@ -13,6 +13,7 @@ use RuntimeException;
 final class CctvDevice
 {
     private const TYPES = ['cctv', 'camera', 'kamera', 'cam', 'ipcam', 'ip cam'];
+    private const RECORDERS = ['nvr','dvr','xvr'];
 
     public static function supported(Device $device): bool
     {
@@ -21,7 +22,7 @@ final class CctvDevice
 
     private static function supportedType(?TypeDevice $type): bool
     {
-        if (! $type) {
+        if (! $type || self::recorderType($type)) {
             return false;
         }
 
@@ -35,11 +36,42 @@ final class CctvDevice
         return false;
     }
 
+    private static function recorderType(?TypeDevice $type): bool
+    {
+        foreach ([(string) $type?->nama, (string) $type?->kode] as $value) {
+            $tokens = preg_split('/[^a-z0-9]+/', strtolower(trim($value)), -1, PREG_SPLIT_NO_EMPTY);
+            if (array_intersect($tokens,self::RECORDERS) !== []) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function isRecorder(Device $device): bool
+    {
+        return self::recorderType($device->type);
+    }
+
+    private static function inventoryQuery(callable $predicate): Builder
+    {
+        $ids = TypeDevice::query()->get(['id','nama','kode'])->filter($predicate)->pluck('id');
+        return Device::query()->with(['type','ip','managementInterface.ipAddress','cctvProfile','ownerUnit'])
+            ->whereIn('type_device_id',$ids);
+    }
+
     public static function query(): Builder
     {
-        $ids = TypeDevice::query()->get(['id', 'nama', 'kode'])->filter(self::supportedType(...))->pluck('id');
-        return Device::query()->with(['type', 'ip', 'managementInterface.ipAddress', 'cctvProfile', 'ownerUnit'])
-            ->whereIn('type_device_id', $ids);
+        return self::inventoryQuery(self::supportedType(...));
+    }
+
+    public static function recorderQuery(): Builder
+    {
+        return self::inventoryQuery(self::recorderType(...));
+    }
+
+    public static function managedQuery(): Builder
+    {
+        return self::inventoryQuery(fn (TypeDevice $type)=>self::supportedType($type)||self::recorderType($type));
     }
 
     // CCTV video and remote administration are more sensitive than inventory viewing.
@@ -56,6 +88,16 @@ final class CctvDevice
     public static function authorize(Device $device, ?User $user): void
     {
         abort_unless(self::canManage($device, $user), 403);
+    }
+
+    public static function canManageRecorder(Device $device, ?User $user): bool
+    {
+        return self::canAccess($user) && self::isRecorder($device);
+    }
+
+    public static function authorizeRecorder(Device $device, ?User $user): void
+    {
+        abort_unless(self::canManageRecorder($device,$user),403);
     }
 
     public static function inventoryAddress(Device $device): ?string

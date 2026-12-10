@@ -37,6 +37,11 @@ final class OperationalSettings
             'cmdb.xlsx.max_kib' => $number('Umum','Maksimum ukuran XLSX (KiB)',64,4096),
             'cmdb.cctv.additional_cidrs' => $text('CCTV','Allowed CCTV CIDR tambahan','approved','Subnet non-RFC1918 hanya dari daftar yang disetujui server; pisahkan koma. RFC1918 tetap diizinkan.')
                 + ['approval_key'=>'cmdb.cctv.approved_cidrs'],
+            'cmdb.cctv.health_enabled' => $toggle('CCTV','Aktifkan pemeriksaan ISAPI otomatis (baca-saja)'),
+            'cmdb.cctv.health_interval_minutes' => $number('CCTV','Interval cek ISAPI (menit)',30,1440),
+            'cmdb.cctv.health_max_per_cycle' => $number('CCTV','Maksimum kamera per menit',1,10),
+            'cmdb.cctv.clock_tolerance_seconds' => $number('CCTV','Toleransi selisih waktu kamera (detik)',5,300),
+            'cmdb.cctv.alerts_enabled' => $toggle('CCTV','Notifikasi ringkasan masalah CCTV'),
             'cmdb.monitoring.schedule_minutes' => $number('Monitoring','Interval monitoring perangkat (menit)',1,60),
             'cmdb.monitoring.stale_minutes' => $number('Monitoring','Data dianggap kedaluwarsa (menit)',1,1440),
             'cmdb.monitoring.offline_after_failures' => $number('Monitoring','Gagal berturut-turut sebelum offline',1,20),

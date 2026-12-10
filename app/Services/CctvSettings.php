@@ -14,9 +14,9 @@ use Illuminate\Validation\ValidationException;
 
 final class CctvSettings
 {
-    public function form(Device $device, ?User $user): array
+    public function form(Device $device, ?User $user, bool $recorder = false): array
     {
-        CctvDevice::authorize($device, $user);
+        $recorder ? CctvDevice::authorizeRecorder($device,$user) : CctvDevice::authorize($device,$user);
         $p = $device->cctvProfile()->first();
 
         return [
@@ -31,9 +31,9 @@ final class CctvSettings
         ];
     }
 
-    public function save(Device $device, User $user, #[\SensitiveParameter] array $input): void
+    public function save(Device $device, User $user, #[\SensitiveParameter] array $input, bool $recorder = false): void
     {
-        CctvDevice::authorize($device, $user);
+        $recorder ? CctvDevice::authorizeRecorder($device,$user) : CctvDevice::authorize($device,$user);
         $data = Validator::make($input, [
             'enabled' => 'required|boolean', 'scheme' => 'required|in:http,https',
             'port' => 'required|integer|min:1|max:65535', 'verify_tls' => 'required|boolean',
@@ -48,9 +48,9 @@ final class CctvSettings
             || ($data['clear_credentials'] && (filled($name) || filled($password)))) {
             throw ValidationException::withMessages(['new_username' => 'Isi pasangan username dan password baru, atau pilih hapus; jangan keduanya.']);
         }
-        DB::transaction(function () use ($device, $user, $data, $name, $password): void {
+        DB::transaction(function () use ($device, $user, $data, $name, $password, $recorder): void {
             $fresh = Device::query()->lockForUpdate()->findOrFail($device->id);
-            CctvDevice::authorize($fresh, $user);
+            $recorder ? CctvDevice::authorizeRecorder($fresh,$user) : CctvDevice::authorize($fresh,$user);
             $p = CctvProfile::query()->firstOrNew(['device_id' => $fresh->id]);
             $credential = $fresh->credentials()->where('credential_type', 'cctv-isapi')->first();
             if ($data['clear_credentials']) {
@@ -71,7 +71,7 @@ final class CctvSettings
                 }
             }
             $p->fill(collect($data)->only(['enabled', 'scheme', 'port', 'verify_tls', 'live_enabled', 'rtsp_port', 'channel'])->all());
-            if (! $p->enabled) {
+            if (! $p->enabled || $recorder) {
                 $p->live_enabled = false;
             }
             $p->revision = (string) Str::uuid();

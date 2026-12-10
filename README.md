@@ -108,6 +108,8 @@ php artisan queue:work fingerprint --queue=fingerprint --sleep=2 --tries=1 --tim
 
 Koneksi `fingerprint` menggunakan tabel `jobs` existing dengan `retry_after=240` (lebih besar daripada job sinkronisasi 180 detik dan batas worker 200 detik), **tanpa mengubah konfigurasi queue ping**. Seluruh aksi mesin fingerprint (termasuk Reboot All 2 detik per jadwal pengiriman) menggunakan queue khusus ini. Jeda 2 detik merupakan jadwal kesiapan job, bukan interval reboot fisik yang dijamin. Job lama pada `device-actions` tidak pindah otomatis; selesaikan antrean lama secara terkendali sebelum mematikan worker sebelumnya. Lakukan `php artisan queue:restart` setelah pembaruan dan pastikan Supervisor melakukan restart worker otomatis.
 
+CCTV Operations Center uses the existing asynchronous default queue and scheduler. Enable optional automatic ISAPI/NVR reads and summary notifications under Administrator → Pengaturan → CCTV; no automatic device writes or streaming. See [CCTV-ISAPI.md](docs/CCTV-ISAPI.md) for eligibility, safety limits and recorder compatibility.
+
 ## Dashboard operasional
 
 Dashboard utama menampilkan pekerjaan yang perlu diperiksa, bukan semua grafik modul. Detail kualitas data, jaringan, ISP, SNMP, fingerprint dan laporan tetap tersedia pada halaman masing-masing sesuai izin.

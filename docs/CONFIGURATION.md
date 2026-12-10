@@ -34,6 +34,8 @@ Logo/favicon dapat diganti melalui **Unggah logo / favicon** pada halaman Pengat
 
 RFC1918 tetap diizinkan secara default. Operator server dapat menyetujui subnet internal non-RFC1918 yang spesifik melalui `CCTV_APPROVED_CIDRS` (kosong secara default; CIDR canonical /16–/32), setelah memastikan routing dan pembatasan akses keluar menuju VLAN CCTV, bukan internet. Setelah batas keamanan tersebut diterapkan, super admin dapat memilih subset melalui tab **CCTV → Allowed CCTV CIDR tambahan**; perubahan UI tidak perlu restart. CIDR yang tidak disetujui, loopback, link-local dan multicast ditolak. Lihat [CCTV-ISAPI.md](CCTV-ISAPI.md).
 
+Pengaturan CCTV tambahan di UI (default aman): pemeriksaan ISAPI/NVR otomatis nonaktif, interval 120 menit, maksimum lima perangkat per menit, toleransi jam 30 detik, notifikasi ringkasan nonaktif. Pemeriksaan hanya membaca perangkat yang pernah terverifikasi dan ping online terbaru. Gunakan scheduler, cache bersama, dan worker default yang sudah ada. Tidak perlu variabel lingkungan tambahan.
+
 ## Fingerprint
 
 - FINGERPRINT_TYPE_CODES: daftar kode Tipe Perangkat dipisahkan koma. Isi berdasarkan kode master existing, misalnya `FP,ZK` apabila kedua kode itu memang milik mesin fingerprint. Jika terisi, hanya kode tersebut yang boleh dipakai; nama jenis tidak menjadi fallback.
