@@ -77,6 +77,7 @@ class LantaiResource extends Resource
                 //
             ])
             ->actions([
+                static::floorPlanAction(),
                 Tables\Actions\EditAction::make(),
             ])
             ->bulkActions([
@@ -84,6 +85,30 @@ class LantaiResource extends Resource
                     Tables\Actions\DeleteBulkAction::make(),
                 ]),
             ]);
+    }
+
+    public static function floorPlanAction(): Tables\Actions\Action
+    {
+        return Tables\Actions\Action::make('viewFloorPlan')
+            ->label('Lihat denah')->icon('heroicon-o-photo')
+            ->visible(fn (Lantai $record): bool => filled($record->image_path) && static::canView($record))
+            ->modalHeading(fn (Lantai $record): string => 'Denah — '.$record->nama)
+            ->modalContent(function (Lantai $record) {
+                abort_unless(static::canView($record), 403);
+                // Resolve the existing image using the same disk and visibility
+                // as the inventory thumbnail, without exposing arbitrary file paths.
+                $url = null;
+                if (filled($record->image_path)) {
+                    try {
+                        $url = Tables\Columns\ImageColumn::make('image_path')->getImageUrl($record->image_path);
+                    } catch (\Throwable) {
+                        // Missing/unavailable storage is handled inside the viewer.
+                    }
+                }
+
+                return view('filament.pages.modals.floor-plan', ['url' => $url, 'floor' => $record]);
+            })
+            ->modalSubmitAction(false)->modalCancelActionLabel('Tutup')->modalWidth('7xl');
     }
 
     public static function getRelations(): array

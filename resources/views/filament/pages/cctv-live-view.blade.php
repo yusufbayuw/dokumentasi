@@ -20,7 +20,20 @@
                             <label class="text-sm">Kualitas <select data-quality class="rounded-lg text-sm border-gray-300 dark:bg-gray-800 dark:border-gray-700"><option value="sd">SD</option><option value="hd">HD</option></select></label>
                             <x-filament::button size="sm" data-start>Putar</x-filament::button>
                             <x-filament::button size="sm" data-stop color="gray">Stop</x-filament::button>
-                            <x-filament::button size="sm" tag="a" :href="$camera['snapshot']" target="_blank" rel="noopener" color="gray">Snapshot</x-filament::button>
+                            <x-filament::modal :id="'cctv-snapshot-'.$camera['id']" :heading="'Snapshot — '.$camera['name']" width="7xl">
+                                <x-slot name="trigger">
+                                    <x-filament::button size="sm" type="button" color="gray" icon="heroicon-o-camera">Snapshot</x-filament::button>
+                                </x-slot>
+                                <template x-if="isOpen">
+                                    @include('filament.resources.device-resource.modals.cctv-snapshot', [
+                                        'snapshotUrl' => $camera['snapshot'],
+                                        'cameraName' => $camera['name'],
+                                    ])
+                                </template>
+                                <x-slot name="footer">
+                                    <x-filament::button type="button" color="gray" x-on:click="close()">Tutup</x-filament::button>
+                                </x-slot>
+                            </x-filament::modal>
                         </div>
                         <p data-status role="status" class="text-sm text-gray-500">Belum diputar</p>
                     </div>

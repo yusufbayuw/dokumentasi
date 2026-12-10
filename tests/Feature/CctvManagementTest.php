@@ -208,6 +208,45 @@ class CctvManagementTest extends TestCase
         \Livewire\Livewire::test(\App\Filament\Pages\CctvCenter::class)->assertForbidden();
     }
 
+    public function test_snapshot_modal_is_read_only_and_loads_from_the_protected_image_endpoint(): void
+    {
+        $device = $this->configure();
+        $this->actingAs(User::findOrFail(7));
+        \Filament\Facades\Filament::setCurrentPanel(\Filament\Facades\Filament::getDefaultPanel());
+
+        $page = \Livewire\Livewire::test(\App\Filament\Pages\CctvCenter::class)
+            ->assertTableActionVisible('cctvSnapshot', $device);
+        $page->mountTableAction('cctvSnapshot', $device)
+            ->assertSee('Snapshot — Camera test')
+            ->assertSee('/cctv/1/snapshot')
+            ->assertSee('Ambil ulang')
+            ->assertDontSee('test-p@ss');
+        Http::assertNothingSent();
+
+        // Only the image request, not opening the Livewire action, queries the camera.
+        $jpeg = "\xFF\xD8\xFF".'synthetic-image'."\xFF\xD9";
+        Http::fake(['http://192.168.2.50/ISAPI/Streaming/channels/101/picture' => Http::response($jpeg)]);
+        $this->get(route('cctv.snapshot', ['device' => $device]))
+            ->assertOk()->assertHeader('Content-Type', 'image/jpeg')
+            ->assertHeader('Cross-Origin-Resource-Policy', 'same-origin')->assertContent($jpeg);
+        Http::assertSentCount(1);
+        $this->assertStringContainsString('no-store', $this->get(route('cctv.snapshot', ['device' => $device]))->headers->get('Cache-Control'));
+
+        Http::fake(['http://192.168.2.50/ISAPI/Streaming/channels/101/picture' => Http::response('not an image')]);
+        $this->get(route('cctv.snapshot', ['device' => $device]))->assertStatus(503);
+    }
+
+    public function test_live_view_contains_lazy_inline_snapshot_not_a_new_tab_link(): void
+    {
+        $device = $this->configure();
+        $this->actingAs(User::findOrFail(7));
+        $this->withoutVite();
+        $this->get(\App\Filament\Pages\CctvLiveView::getUrl(['cameras' => $device->id]))
+            ->assertOk()->assertSee('cctv-snapshot-1')->assertSee('/cctv/1/snapshot')
+            ->assertSee('x-if="isOpen"', false)->assertDontSee('target="_blank"', false);
+        Http::assertNothingSent();
+    }
+
     public function test_manual_clock_preserves_device_timezone(): void
     {
         $device = $this->configure();

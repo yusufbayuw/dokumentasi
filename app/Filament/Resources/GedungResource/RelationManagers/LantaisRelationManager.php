@@ -40,6 +40,7 @@ class LantaisRelationManager extends RelationManager
                     ->toggleable(),
             ])
             ->actions([
+                LantaiResource::floorPlanAction(),
                 Tables\Actions\Action::make('open')
                     ->label('Buka')
                     ->icon('heroicon-o-arrow-top-right-on-square')
