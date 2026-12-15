@@ -158,8 +158,9 @@ atau satu host IPv4. Riwayat menyimpan snapshot pencocokan seluruh interface dev
 dan hasil ping secara terpisah dari health monitoring. PDF dan XLSX dari audit selesai
 mencakup semua host (bukan hanya hasil filter atau device terdaftar).
 
-Jalankan migrasi dan bersihkan cache komponen Filament pada deployment. Sediakan
-executable ping Linux (paket iputils-ping pada Debian/Ubuntu) yang dapat dijalankan
+Pada deployment, jalankan composer install sesuai lockfile, migrasi, lalu
+php artisan filament:upgrade dan php artisan filament:clear-cached-components
+sebelum membangun kembali cache aplikasi. Sediakan executable ping Linux (paket iputils-ping pada Debian/Ubuntu) yang dapat dijalankan
 oleh user web/worker dan routing menuju segmen organisasi yang disetujui. Gunakan
 **satu process Supervisor terpisah** pada queue berikut:
 
