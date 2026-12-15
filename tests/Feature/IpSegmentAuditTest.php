@@ -175,6 +175,7 @@ class IpSegmentAuditTest extends TestCase
         $pdf=$this->get(route('ip-audit.download',[$run->id,'pdf']))->assertOk()->assertHeader('Content-Type','application/pdf');
         $this->assertStringStartsWith('%PDF-',$pdf->getContent());
         $this->assertMatchesRegularExpression('/\/MediaBox\s*\[\s*0(?:\.0+)?\s+0(?:\.0+)?\s+841\.\d+\s+595\.\d+\s*\]/',$pdf->getContent());
+        $this->assertGreaterThanOrEqual(3, preg_match_all('/\/Type\s*\/Page\b/', $pdf->getContent()));
         $xlsx=$this->get(route('ip-audit.download',[$run->id,'xlsx']))->assertOk();
         $path=$xlsx->baseResponse->getFile()->getPathname();
         try {
@@ -192,6 +193,32 @@ class IpSegmentAuditTest extends TestCase
         $this->actingAs(User::create(['name'=>'No access','username'=>'no-access']));
         $this->get(route('ip-audit.download',[$run->id,'xlsx']))->assertForbidden();
         $this->get(IpSegmentAudit::getUrl())->assertForbidden();
+    }
+
+    public function test_pdf_paginated_with_all_hosts_and_long_inventory_fields(): void
+    {
+        $network = $this->segment('10.81.0.1', 24);
+        $probe = new class extends IpAuditProbe {
+            public function probe(array $ips): array {
+                return array_fill_keys($ips, ['status'=>'no_reply', 'latency'=>null, 'message'=>null]);
+            }
+        };
+        $run = $this->complete(app(IpAuditService::class)->start($network->id), $probe);
+        $run->results()->where('ip','10.81.0.1')->update([
+            'device_names'=>str_repeat('Perangkat-Jaringan ',500),
+            'device_types'=>'Switch',
+            'locations'=>'Ruang server',
+            'interfaces'=>'ether1',
+            'device_count'=>1,
+            'classification'=>'known_no_reply',
+        ]);
+        $before = $run->results()->count();
+        $this->actingAs($this->operator(false));
+        $pdf = $this->get(route('ip-audit.download',[$run->id,'pdf']))->assertOk();
+        $this->assertStringStartsWith('%PDF-', $pdf->getContent());
+        $this->assertGreaterThan(10, preg_match_all('/\/Type\s*\/Page\b/', $pdf->getContent()));
+        $this->assertSame(254, $before);
+        $this->assertSame($before, $run->results()->count());
     }
 
     public function test_filament_page_read_only_and_scan_actions(): void
