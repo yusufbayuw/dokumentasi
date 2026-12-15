@@ -61,6 +61,12 @@ return [
             'after_commit' => false,
         ],
 
+        // Dedicated, bounded ICMP audit worker; no impact on routine monitoring.
+        'ip-audit' => [
+            'driver' => 'database', 'table' => 'jobs', 'queue' => 'ip-audit',
+            'retry_after' => 240, 'after_commit' => false,
+        ],
+
         'beanstalkd' => [
             'driver' => 'beanstalkd',
             'host' => 'localhost',

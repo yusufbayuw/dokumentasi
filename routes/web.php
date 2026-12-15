@@ -31,3 +31,6 @@ Route::middleware(['auth'])->prefix('cctv/{device}')->group(function (): void {
         ->where(['quality' => 'sd|hd', 'revision' => '[a-f0-9]{32}', 'asset' => '[a-zA-Z0-9_-]+\.(m3u8|ts|mp4|m4s)'])
         ->name('cctv.hls');
 });
+
+Route::get('/ip-audit/{run}/{format}', \App\Http\Controllers\IpAuditReportController::class)
+    ->middleware(['auth'])->where('format', 'pdf|xlsx')->name('ip-audit.download');
