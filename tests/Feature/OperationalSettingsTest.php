@@ -279,6 +279,151 @@ class OperationalSettingsTest extends TestCase
         $settings->leave();
         $this->assertSame(0,DB::table('pengaturans')->count());
     }
+    private function makeRegisteredSubnet(string $address, int $prefix = 22): int
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasTable('networks')) {
+            (require database_path('migrations/2024_01_15_092925_create_networks_table.php'))->up();
+            (require database_path('migrations/2024_01_15_105654_add_netmask_slash_to_networks_table.php'))->up();
+        }
+        $cidr = \App\Support\Ipv4Cidr::from($address, $prefix);
+        return DB::table('networks')->insertGetId([
+            'address'=>$address, 'netmask_original'=>$prefix, 'netmask'=>$cidr->netmask,
+            'network'=>$cidr->network, 'broadcast'=>$cidr->broadcast,
+            'hostMin'=>$cidr->hostMin, 'hostMax'=>$cidr->hostMax, 'hostPerNet'=>(string)$cidr->hostCount,
+        ]);
+    }
+
+    public function test_sync_subnet_action_preserves_existing_values_and_requires_confirmation(): void
+    {
+        config(['network_quality.allowed_cidrs'=>['10.0.0.0/8','172.16.0.0/12']]);
+        $id = $this->makeRegisteredSubnet('172.10.9.30', 22);
+        $private = $this->makeRegisteredSubnet('10.44.4.8', 24);
+        $this->makeRegisteredSubnet('169.254.1.1', 24);
+        $field = 'network_quality__allowed_cidrs';
+        $settings = app(OperationalSettings::class);
+        $guard = app(\App\NetworkMonitoring\TargetGuard::class);
+        $this->assertFalse($guard->allowedIp('172.10.8.1'));
+        $this->assertSame([
+            $id.':172.10.8.0/22'=>'172.10.8.0/22',
+            $private.':10.44.4.0/24'=>'10.44.4.0/24',
+        ], $settings->registeredSubnetOptions());
+
+        $page = Livewire::test(ManagePengaturans::class)
+            ->fillForm(['app__name'=>'Unsaved name'])
+            ->assertFormComponentActionVisible($field, 'syncSubnet')
+            ->mountFormComponentAction($field, 'syncSubnet');
+        $this->assertSame(0, DB::table('pengaturans')->count());
+        $page->setFormComponentActionData(['subnets'=>[$id.':172.10.8.0/22',$private.':10.44.4.0/24']])
+            ->callMountedFormComponentAction()
+            ->assertHasNoErrors()
+            ->assertFormSet([$field=>'10.0.0.0/8,172.16.0.0/12,172.10.8.0/22,10.44.4.0/24','app__name'=>'Unsaved name']);
+        $this->assertNull(DB::table('pengaturans')->where('nama','runtime.app.name')->value('nilai'));
+
+        $settings->enter();
+        try {
+            $this->assertTrue($guard->allowedIp('172.10.8.1'));
+            $this->assertTrue($guard->allowedIp('172.10.11.254'));
+            $this->assertFalse($guard->allowedIp('172.10.12.1'));
+            $this->assertFalse($guard->allowedIp('169.254.1.1'));
+            $this->assertTrue($guard->allowedIp('10.1.2.3'));
+        } finally {
+            $settings->leave();
+        }
+        $this->assertSame(['10.0.0.0/8','172.16.0.0/12'], config('network_quality.allowed_cidrs'));
+        $settings->syncNetworkCidrs($this->admin, [$id.':172.10.8.0/22']);
+        $this->assertCount(4,json_decode(DB::table('pengaturans')->where('nama','runtime.network_quality.allowed_cidrs')->value('nilai'),true));
+        $this->assertSame(2,DB::table('pengaturans')->count());
+    }
+
+    public function test_sync_subnet_does_not_authorize_forged_new_changed_or_deleted_networks(): void
+    {
+        config(['network_quality.allowed_cidrs'=>['10.0.0.0/8']]);
+        $id = $this->makeRegisteredSubnet('172.10.8.1');
+        $blocked = $this->makeRegisteredSubnet('127.1.0.1',24);
+        $settings = app(OperationalSettings::class);
+        $data = $settings->formData();
+        foreach ([
+            fn () => $settings->save($this->admin,array_replace($data,['network_quality__allowed_cidrs'=>'172.10.8.0/22'])),
+            fn () => $settings->preview([['key'=>'network_quality.allowed_cidrs','value'=>'172.10.8.0/22']]),
+            fn () => $settings->syncNetworkCidrs($this->admin,[$id.':172.10.0.0/16']),
+            fn () => $settings->syncNetworkCidrs($this->admin,[$blocked.':127.1.0.0/24']),
+        ] as $unsafe) {
+            try {
+                $unsafe();
+                $this->fail('Unapproved subnet accepted.');
+            } catch (ValidationException) {
+                $this->assertSame(0,DB::table('pengaturans')->count());
+            }
+        }
+        $settings->syncNetworkCidrs($this->admin, [$id.':172.10.8.0/22']);
+        $this->makeRegisteredSubnet('172.10.16.1');
+        $guard = app(\App\NetworkMonitoring\TargetGuard::class);
+        $settings->enter();
+        try {
+            $this->assertTrue($guard->allowedIp('172.10.8.1'));
+            $this->assertFalse($guard->allowedIp('172.10.16.1'));
+        } finally {
+            $settings->leave();
+        }
+        // The old approval must not follow a changed CIDR or a replacement record.
+        DB::table('networks')->where('id',$id)->update(['address'=>'172.10.20.1']);
+        $this->makeRegisteredSubnet('172.10.8.1');
+        $settings->enter();
+        try {
+            $this->assertFalse($guard->allowedIp('172.10.8.1'));
+            $this->assertFalse($guard->allowedIp('172.10.20.1'));
+        } finally {
+            $settings->leave();
+        }
+        $newToken = array_search('172.10.8.0/22', $settings->registeredSubnetOptions(), true);
+        $settings->syncNetworkCidrs($this->admin, [$newToken]);
+        config(['network_quality.allow_subnet_sync'=>false]);
+        $settings->enter();
+        try {
+            $this->assertFalse($guard->allowedIp('172.10.8.1'));
+        } finally {
+            $settings->leave();
+        }
+        Livewire::test(ManagePengaturans::class)->assertFormComponentActionHidden('network_quality__allowed_cidrs','syncSubnet');
+
+        config(['network_quality.allow_subnet_sync'=>true]);
+        $viewer = User::create(['name'=>'Read only user','username'=>'qa-subnet-viewer']);
+        $viewer->assignRole(Role::findOrCreate('super_admin','web'));
+        $viewer->givePermissionTo(Permission::findOrCreate('view_any_pengaturan','web'));
+        $this->actingAs($viewer);
+        Livewire::test(ManagePengaturans::class)->assertFormComponentActionHidden('network_quality__allowed_cidrs','syncSubnet');
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+        $settings->syncNetworkCidrs($viewer, [$newToken]);
+    }
+
+    public function test_sync_many_subnets_fits_storage_and_can_be_removed_in_settings(): void
+    {
+        (require database_path('migrations/2026_12_15_000002_expand_operational_setting_values.php'))->up();
+        config(['network_quality.allowed_cidrs'=>['10.0.0.0/8']]);
+        for ($i=0; $i<30; $i++) {
+            $this->makeRegisteredSubnet('172.10.'.$i.'.1',24);
+        }
+        $settings = app(OperationalSettings::class);
+        $cidrs = $settings->syncNetworkCidrs($this->admin, array_keys($settings->registeredSubnetOptions()));
+        $this->assertCount(31, $cidrs);
+        $this->assertGreaterThan(255, strlen(DB::table('pengaturans')->where('nama','runtime.network_quality.allowed_cidrs')->value('nilai')));
+        $settings->enter();
+        try {
+            $data = $settings->formData();
+            $this->assertSame(implode(',', $cidrs), $data['network_quality__allowed_cidrs']);
+            $data['network_quality__allowed_cidrs'] = '10.0.0.0/8,172.10.0.0/24';
+            $settings->save($this->admin, $data);
+        } finally {
+            $settings->leave();
+        }
+        $settings->enter();
+        try {
+            $this->assertSame(['10.0.0.0/8','172.10.0.0/24'],config('network_quality.allowed_cidrs'));
+        } finally {
+            $settings->leave();
+        }
+    }
+
     public function test_cctv_cidr_requires_server_approval_and_ui_opt_in(): void
     {
         config(['cmdb.cctv.approved_cidrs'=>['198.51.100.0/24','169.254.0.0/16','0.0.0.0/0','198.51.100.12/24'],

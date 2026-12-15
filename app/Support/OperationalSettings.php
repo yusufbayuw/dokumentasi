@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\User;
+use App\Models\Network;
 use App\Services\ActivityLogger;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +18,10 @@ use Throwable;
 final class OperationalSettings
 {
     private const PREFIX = 'runtime.';
+    private const NETWORK_CIDRS = 'network_quality.allowed_cidrs';
+    // Separate authorization record: not importable or editable as a generic setting.
+    private const SYNCED_SUBNETS = 'runtime.network_quality.synced_subnets';
+    private const MAX_CIDR_BYTES = 30000;
     private int $depth = 0;
     private array $baseline = [];
 
@@ -65,7 +70,7 @@ final class OperationalSettings
             'network_quality.quality.loss_bad_pct' => $decimal('Kualitas & Insiden','Packet loss buruk (%)',0.1,100),
             'network_quality.quality.variation_degraded_ms' => $decimal('Kualitas & Insiden','Variasi RTT degradasi (ms)',1,10000),
             'network_quality.quality.variation_bad_ms' => $decimal('Kualitas & Insiden','Variasi RTT buruk (ms)',1,10000),
-            'network_quality.allowed_cidrs' => $text('Kualitas & Insiden','CIDR tujuan yang diizinkan','approved','Pilih dari CIDR yang telah disetujui server; pisahkan koma.'),
+            'network_quality.allowed_cidrs' => $text('Kualitas & Insiden','CIDR tujuan yang diizinkan','approved','Pisahkan koma. Gunakan Sync Subnet untuk menyetujui jaringan terdaftar yang dikelola organisasi.'),
             'network_quality.allowed_domains' => $text('Kualitas & Insiden','Domain tujuan yang diizinkan','approved','Pilih dari domain yang telah disetujui server; pisahkan koma.'),
             'network_quality.allowed_tcp_ports' => $text('Kualitas & Insiden','Port TCP yang diizinkan','ports','Pisahkan dengan koma. Hanya port yang sudah disetujui server.'),
             'network_quality.allowed_https_ports' => $text('Kualitas & Insiden','Port HTTPS yang diizinkan','ports','Pisahkan dengan koma. Hanya port yang sudah disetujui server.'),
@@ -204,7 +209,122 @@ final class OperationalSettings
             return CctvDevice::approvedCidrs();
         }
 
-        return (array) $this->defaults()[$key];
+        $defaults = (array) $this->defaults()[$key];
+        if ($key === self::NETWORK_CIDRS) {
+            $tokens = $this->syncedSubnetTokens();
+            if ($tokens !== []) {
+                // Only the exact network ID and canonical CIDR explicitly approved
+                // by an administrator remain eligible. A changed/deleted network
+                // does not silently authorize a new target.
+                $registered = $this->registeredSubnetOptions();
+                $defaults = array_values(array_unique(array_merge(
+                    $defaults, array_values(array_intersect_key($registered, array_fill_keys($tokens, true)))
+                )));
+            }
+        }
+        return $defaults;
+    }
+
+    public function registeredSubnetOptions(): array
+    {
+        if (! config('network_quality.allow_subnet_sync', true) || ! Schema::hasTable('networks')) {
+            return [];
+        }
+        $options = [];
+        foreach (Network::query()->orderBy('id')->get(['id', 'address', 'netmask_original']) as $network) {
+            $prefix = (int) $network->netmask_original;
+            if ($prefix < 16 || $prefix > 30 || ! filter_var($network->address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                continue;
+            }
+            $cidr = Ipv4Cidr::from($network->address, $prefix);
+            // Never extend the allowlist via sync into loopback, metadata/link-local,
+            // unspecified, multicast or reserved ranges.
+            foreach (['0.0.0.0/8', '127.0.0.0/8', '169.254.0.0/16', '224.0.0.0/3'] as $blocked) {
+                [$address, $bits] = explode('/', $blocked);
+                if ($cidr->overlaps(Ipv4Cidr::from($address, (int) $bits))) {
+                    continue 2;
+                }
+            }
+            $canonical = $cidr->network.'/'.$prefix;
+            $options[$network->id.':'.$canonical] = $canonical;
+        }
+        return $options;
+    }
+
+    private function syncedSubnetTokens(): array
+    {
+        if (! config('network_quality.allow_subnet_sync', true) || ! Schema::hasTable('pengaturans')) {
+            return [];
+        }
+        $json = DB::table('pengaturans')->where('nama', self::SYNCED_SUBNETS)->orderByDesc('id')->value('nilai');
+        if ($json === null) {
+            return [];
+        }
+        $tokens = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        if (! is_array($tokens) || ! array_is_list($tokens)) {
+            throw new \RuntimeException('Persetujuan subnet tidak valid.');
+        }
+        return array_values(array_filter($tokens, 'is_string'));
+    }
+
+    public function syncNetworkCidrs(User $actor, array $selected): array
+    {
+        abort_unless(self::canEdit($actor) && config('network_quality.allow_subnet_sync', true), 403);
+        $invalid = fn () => ValidationException::withMessages([
+            'subnets' => 'Pilih subnet jaringan terdaftar yang masih valid, lalu ulangi sinkronisasi.',
+        ]);
+        if ($selected === [] || ! array_is_list($selected)) {
+            throw $invalid();
+        }
+        $lock = Cache::lock('dokumentasi:operational-settings', 30);
+        if (! $lock->get()) {
+            throw ValidationException::withMessages(['subnets'=>'Pengaturan sedang disimpan. Ulangi sinkronisasi.']);
+        }
+        try {
+            return DB::transaction(function () use ($actor, $selected, $invalid): array {
+                $registered = $this->registeredSubnetOptions();
+                foreach ($selected as $token) {
+                    if (! is_string($token) || ! isset($registered[$token])) {
+                        throw $invalid();
+                    }
+                }
+                $defaults = $this->defaults();
+                $stored = $this->stored();
+                // Preserve only the existing effective allowlist, not unsaved form input
+                // or old entries whose authorization was revoked.
+                $current = array_values(array_intersect(
+                    (array) ($stored[self::NETWORK_CIDRS] ?? $defaults[self::NETWORK_CIDRS]),
+                    $this->approvedValues(self::NETWORK_CIDRS)
+                ));
+                $tokens = array_values(array_intersect(array_unique(array_merge(
+                    $this->syncedSubnetTokens(), $selected
+                )), array_keys($registered)));
+                $cidrs = array_values(array_unique(array_merge($current, array_map(fn ($token) => $registered[$token], $selected))));
+                $json = json_encode($cidrs, JSON_THROW_ON_ERROR);
+                $approvalJson = json_encode($tokens, JSON_THROW_ON_ERROR);
+                if (strlen($json) > self::MAX_CIDR_BYTES || strlen($approvalJson) > 60000) {
+                    throw ValidationException::withMessages(['subnets'=>'Daftar CIDR terlalu panjang. Kurangi subnet yang dipilih.']);
+                }
+                foreach ([
+                    self::SYNCED_SUBNETS => [$approvalJson, 'Persetujuan subnet jaringan melalui Sync Subnet'],
+                    self::PREFIX.self::NETWORK_CIDRS => [$json, 'CIDR tujuan yang diizinkan'],
+                ] as $name => [$value, $description]) {
+                    $query = DB::table('pengaturans')->where('nama', $name);
+                    if ($query->pluck('nilai')->all() !== [$value]) {
+                        $query->delete();
+                        DB::table('pengaturans')->insert(['nama'=>$name, 'nilai'=>$value, 'keterangan'=>$description,
+                            'created_at'=>now(), 'updated_at'=>now()]);
+                    }
+                }
+                app(ActivityLogger::class)->log('settings.network_subnets_synced', null,
+                    ['cidrs'=>$current], ['cidrs'=>$cidrs, 'approved_subnets'=>array_values(array_unique($selected))],
+                    'Subnet terdaftar disetujui melalui Sync Subnet.', $actor->id);
+
+                return $cidrs;
+            });
+        } finally {
+            $lock->release();
+        }
     }
 
     private function normalize(string $key, mixed $value, bool $stored = false): mixed
@@ -240,6 +360,7 @@ final class OperationalSettings
             }
             $items = $stored ? $value : explode(',', (string)$value);
             $value = [];
+            $approved = in_array($type, ['ports','approved'], true) ? $this->approvedValues($key) : [];
             foreach ($items as $item) {
                 if (! is_string($item) && ! is_int($item)) {
                     throw $invalid();
@@ -250,11 +371,11 @@ final class OperationalSettings
                 }
                 if ($type === 'ports') {
                     $item = filter_var($item,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>65535]]);
-                    if ($item === false || ! in_array($item,$this->approvedValues($key),true)) {
+                    if ($item === false || ! in_array($item,$approved,true)) {
                         throw $invalid();
                     }
                 } elseif ($type === 'approved') {
-                    if (! in_array($item,$this->approvedValues($key),true)) {
+                    if (! in_array($item,$approved,true)) {
                         throw $invalid();
                     }
                 } elseif ($type === 'emails' ? ! filter_var($item,FILTER_VALIDATE_EMAIL) : ! preg_match('/\A[A-Za-z0-9_. -]{1,80}\z/D',$item)) {
@@ -280,7 +401,7 @@ final class OperationalSettings
                 throw $invalid();
             }
         }
-        if (strlen(json_encode($value, JSON_THROW_ON_ERROR)) > 255) {
+        if (strlen(json_encode($value, JSON_THROW_ON_ERROR)) > ($key === self::NETWORK_CIDRS ? self::MAX_CIDR_BYTES : 255)) {
             throw $invalid();
         }
         return $value;

@@ -151,6 +151,23 @@ Scheduler kini mengirim job ping langsung ke queue monitoring, tanpa mengharuska
 
 Subnet adalah sumber pembentuk pool IP. Resource IP tidak menerima create/edit alamat bebas. Network menghitung derived fields di domain layer, menolak subnet overlap, menolak resize yang mengeluarkan IP aktif, serta menjaga assignment pada Device dan DeviceInterface.
 
+### Sync Subnet
+
+Di **Administrator → Pengaturan → Kualitas & Insiden → CIDR tujuan yang
+diizinkan**, super admin dengan izin update pengaturan dapat memilih **Sync Subnet**,
+memeriksa subnet terdaftar pada menu Jaringan, lalu mengonfirmasi subnet milik
+organisasi yang boleh dipindai. Subnet terpilih digabungkan dengan CIDR efektif
+sebelumnya tanpa duplikasi. Konfirmasi langsung menyimpan CIDR saja; tidak memulai
+ping, tidak mengubah jadwal, dan tidak menyimpan perubahan kolom lain.
+Subnet hasil sync harus tetap cocok dengan ID jaringan dan CIDR yang disetujui.
+Jika dihapus atau diubah, persetujuan hasil sync tidak berlaku pada subnet baru.
+CIDR yang disetujui langsung oleh server tetap mengikuti konfigurasi server.
+Operator server dapat menonaktifkan izin hasil sync dengan
+NETWORK_QUALITY_ALLOW_SUBNET_SYNC=false (default true). Alamat loopback,
+link-local, unspecified, multicast, dan reserved tidak dapat ditambahkan lewat sync.
+Pastikan routing internal untuk subnet non-RFC1918 sebelum persetujuan.
+Setelah sinkronisasi, jalankan audit baru; histori audit lama tidak berubah.
+
 ### Audit IP & Segmen
 
 Buka **Infrastruktur → Audit IP & Segmen** untuk memindai semua segmen, satu segmen,
