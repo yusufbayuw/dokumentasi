@@ -16,7 +16,7 @@ class Kernel extends ConsoleKernel
 {
     private function withOperationalSettings(string $command, \Closure $run)
     {
-        if (! in_array($command, ['schedule:run','schedule:list','dokumentasi:audit','cctv:password','dokumentasi:ping','cctv:ping','cctv:live-view'], true)) {
+        if (! in_array($command, ['schedule:run','schedule:list','dokumentasi:audit','cctv:password','dokumentasi:ping','cctv:ping','cctv:live-view','dokumentasi:scan'], true)) {
             return $run();
         }
         $this->bootstrap();
@@ -85,6 +85,18 @@ class Kernel extends ConsoleKernel
             ->cron("*/{$minutes} * * * *")
             ->name('monitor-infrastructure')
             ->withoutOverlapping(10);
+
+        $schedule->call(fn () => app(\App\Services\IpAuditService::class)->schedule())
+            ->name('audit-ip-segments')
+            ->dailyAt(config('ip_audit.schedule_at'))
+            ->withoutOverlapping(5)
+            ->when(fn (): bool => (bool) config('ip_audit.scheduled')
+                && \Illuminate\Support\Facades\Schema::hasTable('ip_audit_runs'));
+
+        $schedule->call(fn () => app(\App\Services\IpAuditService::class)->prune())
+            ->name('prune-ip-audits')->dailyAt(config('cmdb.maintenance.prune_monitoring_at'))
+            ->withoutOverlapping(10)
+            ->when(fn (): bool => \Illuminate\Support\Facades\Schema::hasTable('ip_audit_runs'));
 
         $schedule->call(fn () => app(\App\Services\CctvFleetService::class)->tick())
             ->name('monitor-cctv-isapi')->everyMinute()->withoutOverlapping(5);

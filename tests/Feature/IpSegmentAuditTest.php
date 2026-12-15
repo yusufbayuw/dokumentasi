@@ -1,0 +1,274 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Pages\IpSegmentAudit;
+use App\Jobs\RunIpAudit;
+use App\Models\IpAuditRun;
+use App\Models\Network;
+use App\Models\User;
+use App\NetworkMonitoring\TargetGuard;
+use App\Services\IpAuditProbe;
+use App\Services\IpAuditService;
+use App\Support\OperationalSettings;
+use Filament\Facades\Filament;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use Spatie\Permission\Models\Permission;
+use Tests\TestCase;
+
+class IpSegmentAuditTest extends TestCase
+{
+    private $queueManager;
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['database.default'=>'sqlite','database.connections.sqlite.database'=>':memory:', 'cache.default'=>'array',
+            'network_quality.allowed_cidrs'=>['10.0.0.0/8'], 'ip_audit.scheduled'=>false]);
+        DB::purge('sqlite');
+        foreach ([
+            '2014_10_12_000000_create_users_table.php',
+            '2023_11_05_061128_create_permission_tables.php',
+            '2023_12_29_203154_create_pengaturans_table.php',
+            '2026_10_07_070000_create_breezy_sessions_table.php',
+            '2024_01_15_092925_create_networks_table.php',
+            '2024_01_15_105654_add_netmask_slash_to_networks_table.php',
+            '2024_01_15_092940_create_ip_addresses_table.php',
+            '2026_12_15_000001_create_ip_audit_tables.php',
+            '2026_09_18_012000_create_activity_logs_table.php',
+        ] as $migration) {
+            (require database_path('migrations/'.$migration))->up();
+        }
+        foreach (['type_devices','ruangans'] as $table) {
+            Schema::create($table, fn (Blueprint $t) => [$t->id(), $t->string('nama')]);
+        }
+        Schema::create('devices', function (Blueprint $t) {
+            $t->id(); $t->string('nama'); $t->unsignedBigInteger('ip_address_id')->nullable();
+            $t->unsignedBigInteger('type_device_id')->nullable(); $t->unsignedBigInteger('ruangan_id')->nullable();
+        });
+        Schema::create('device_interfaces', function (Blueprint $t) {
+            $t->id(); $t->unsignedBigInteger('device_id'); $t->unsignedBigInteger('ip_address_id')->nullable();
+            $t->string('name'); $t->boolean('is_management')->default(false);
+        });
+        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+        Filament::setCurrentPanel(Filament::getDefaultPanel());
+        $this->queueManager = Queue::getFacadeRoot();
+        Queue::fake();
+    }
+
+    private function segment(string $ip, int $prefix): Network
+    {
+        return Network::create(['address'=>$ip,'netmask_original'=>$prefix]);
+    }
+
+    private function operator(bool $write = true): User
+    {
+        $user = User::create(['name'=>'QA audit','username'=>'qa-'.uniqid()]);
+        foreach (array_merge(['view_any_network','view_any_ip::address','view_any_device'], $write ? ['update_network','update_ip::address'] : []) as $name) {
+            $user->givePermissionTo(Permission::findOrCreate($name, 'web'));
+        }
+        return $user;
+    }
+
+    private function complete(IpAuditRun $run, IpAuditProbe $probe): IpAuditRun
+    {
+        $iterations = 0;
+        while (in_array($run->fresh()->status, IpAuditRun::ACTIVE, true) && $iterations++ < 30) {
+            (new RunIpAudit($run->id))->handle(app(IpAuditService::class), $probe, app(TargetGuard::class));
+        }
+        $run->refresh();
+        $this->assertSame('completed', $run->status);
+        $this->assertSame($run->total, $run->results()->count());
+        return $run;
+    }
+
+    private function fixture(): IpAuditRun
+    {
+        $network = $this->segment('10.30.0.1', 29);
+        $this->segment('192.0.2.1', 30);
+        $ips = DB::table('ip_addresses')->where('network_id',$network->id)->pluck('id','nama');
+        DB::table('type_devices')->insert(['id'=>1,'nama'=>'Switch']);
+        DB::table('ruangans')->insert(['id'=>1,'nama'=>'Lab']);
+        DB::table('devices')->insert([
+            ['id'=>1,'nama'=>'=literal','ip_address_id'=>$ips['10.30.0.1'],'type_device_id'=>1,'ruangan_id'=>1],
+            ['id'=>2,'nama'=>'Access point','ip_address_id'=>null,'type_device_id'=>1,'ruangan_id'=>1],
+        ]);
+        DB::table('device_interfaces')->insert([
+            ['device_id'=>1,'ip_address_id'=>$ips['10.30.0.1'],'name'=>'mgmt','is_management'=>true],
+            ['device_id'=>2,'ip_address_id'=>$ips['10.30.0.2'],'name'=>'ether2','is_management'=>false],
+        ]);
+        DB::table('ip_addresses')->where('id',$ips['10.30.0.6'])->delete();
+        $before = DB::table('ip_addresses')->orderBy('id')->get()->toArray();
+        $probe = new class extends IpAuditProbe {
+            public function probe(array $ips): array {
+                if (count($ips) !== 6 || in_array('192.0.2.1',$ips,true)) {
+                    throw new \RuntimeException('Unexpected probe targets');
+                }
+                $results=[];
+                foreach($ips as $ip) {
+                    $status = match ($ip) {'10.30.0.1','10.30.0.3'=>'reply','10.30.0.5'=>'error',default=>'no_reply'};
+                    $results[$ip]=['status'=>$status,'latency'=>$status==='reply'?1.25:null,'message'=>null];
+                }
+                return $results;
+            }
+        };
+        $run = app(IpAuditService::class)->start();
+        Queue::assertPushedOn('ip-audit', RunIpAudit::class);
+        $run = $this->complete($run,$probe);
+        $this->assertEquals($before, DB::table('ip_addresses')->orderBy('id')->get()->toArray());
+        return $run;
+    }
+
+    public function test_all_segments_classification_includes_non_management_interfaces_and_missing_pool_rows(): void
+    {
+        $run = $this->fixture();
+        $this->assertSame(8,$run->total);
+        $this->assertSame(['known_active'=>1,'known_no_reply'=>1,'unknown_active'=>1,'unassigned_no_reply'=>2,'pending'=>0,'error'=>1,'not_allowed'=>2],$run->counts());
+        $this->assertSame(1,$run->results()->where('ip','10.30.0.1')->sole()->device_count);
+        $this->assertSame('ether2',$run->results()->where('ip','10.30.0.2')->sole()->interfaces);
+        $this->assertNull($run->results()->where('ip','10.30.0.6')->sole()->ip_address_id);
+        DB::table('devices')->where('id',1)->update(['nama'=>'Changed']);
+        $this->assertSame('=literal',$run->results()->where('ip','10.30.0.1')->sole()->device_names);
+    }
+
+    public function test_segment_22_covers_every_host_in_bounded_batches_and_rejects_overlap(): void
+    {
+        $network=$this->segment('10.40.0.1',22);
+        $probe = new class extends IpAuditProbe {
+            public int $calls=0;
+            public function probe(array $ips): array {
+                if (count($ips)>96) { throw new \RuntimeException('Batch exceeded'); }
+                $this->calls++;
+                return array_fill_keys($ips,['status'=>'no_reply','latency'=>null,'message'=>null]);
+            }
+        };
+        $run=app(IpAuditService::class)->start($network->id);
+        try { app(IpAuditService::class)->start(); $this->fail('Concurrent audit accepted'); }
+        catch (ValidationException) {}
+        $this->complete($run,$probe);
+        $this->assertSame(1022,$run->total);
+        $this->assertSame(1022,$run->counts()['unassigned_no_reply']);
+        $this->assertSame('10.40.0.1',$run->results()->orderBy('ip_numeric')->first()->ip);
+        $this->assertSame('10.40.3.254',$run->results()->orderByDesc('ip_numeric')->first()->ip);
+        $this->assertSame(11,$probe->calls);
+        $single=app(IpAuditService::class)->start($network->id,'10.40.3.254');
+        $this->assertSame(1,$single->total);
+        app(IpAuditService::class)->cancel($single);
+        try {
+            app(IpAuditService::class)->start($network->id,'10.40.3.255');
+            $this->fail('Broadcast must not be scanned.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('ip', $e->errors());
+        }
+    }
+
+    public function test_reports_download_and_preserve_text_and_permissions(): void
+    {
+        $run=$this->fixture();
+        $this->actingAs($this->operator(false));
+        $pdf=$this->get(route('ip-audit.download',[$run->id,'pdf']))->assertOk()->assertHeader('Content-Type','application/pdf');
+        $this->assertStringStartsWith('%PDF-',$pdf->getContent());
+        $this->assertMatchesRegularExpression('/\/MediaBox\s*\[\s*0(?:\.0+)?\s+0(?:\.0+)?\s+841\.\d+\s+595\.\d+\s*\]/',$pdf->getContent());
+        $xlsx=$this->get(route('ip-audit.download',[$run->id,'xlsx']))->assertOk();
+        $path=$xlsx->baseResponse->getFile()->getPathname();
+        try {
+            $book=IOFactory::load($path);
+            $this->assertSame(['Ringkasan','Semua IP','Rekap Segmen','Temuan'],$book->getSheetNames());
+            $sheet=$book->getSheetByName('Semua IP');
+            $this->assertSame(9,$sheet->getHighestRow());
+            $this->assertSame('=literal',(string) $sheet->getCell('E2')->getValue());
+            $this->assertContains($sheet->getCell('E2')->getDataType(), [DataType::TYPE_STRING, DataType::TYPE_INLINE]);
+            $this->assertSame('10.30.0.1',(string) $sheet->getCell('B2')->getValue());
+            $this->assertSame(6,$book->getSheetByName('Temuan')->getHighestRow());
+            $book->disconnectWorksheets();
+        } finally { @unlink($path); }
+        $this->assertFalse(IpAuditService::canScan(auth()->user()));
+        $this->actingAs(User::create(['name'=>'No access','username'=>'no-access']));
+        $this->get(route('ip-audit.download',[$run->id,'xlsx']))->assertForbidden();
+        $this->get(IpSegmentAudit::getUrl())->assertForbidden();
+    }
+
+    public function test_filament_page_read_only_and_scan_actions(): void
+    {
+        $network = $this->segment('10.50.0.1',30);
+        $this->actingAs($this->operator());
+        Livewire::test(IpSegmentAudit::class)
+            ->assertActionVisible('scanAll')->assertActionVisible('scanSelected')
+            ->callAction('scanSelected',['network'=>$network->id,'ip'=>'10.50.0.1'])->assertHasNoActionErrors()
+            ->assertSee('Audit #');
+        $run=IpAuditRun::sole();
+        $this->assertSame(1,$run->total);
+        $this->actingAs($this->operator(false));
+        Livewire::test(IpSegmentAudit::class)->assertActionHidden('scanAll')->assertActionHidden('scanSelected');
+    }
+
+    public function test_real_database_queue_chains_batches_and_cancellation(): void
+    {
+        Queue::swap($this->queueManager);
+        (require database_path('migrations/2024_04_02_105858_create_jobs_table.php'))->up();
+        $network = $this->segment('10.70.0.1',25);
+        $probe = new class extends IpAuditProbe {
+            public int $calls = 0;
+            public function probe(array $ips): array {
+                $this->calls++;
+                return array_fill_keys($ips,['status'=>'reply','latency'=>0.25,'message'=>null]);
+            }
+        };
+        $this->app->instance(IpAuditProbe::class, $probe);
+        $service = app(IpAuditService::class);
+        $run = $service->start($network->id);
+        $this->assertSame(1, DB::table('jobs')->where('queue','ip-audit')->count());
+        for ($i=0; $i<2; $i++) {
+            $this->artisan('queue:work', ['connection'=>'ip-audit','--queue'=>'ip-audit','--once'=>true,'--sleep'=>0,'--tries'=>3,'--timeout'=>180])->assertSuccessful();
+        }
+        $this->assertSame('completed', $run->fresh()->status);
+        $this->assertSame(126, $run->fresh()->counts()['unknown_active']);
+        $this->assertSame(2, $probe->calls);
+        $this->assertSame(0,DB::table('jobs')->count());
+
+        $cancelled = $service->start($network->id);
+        $service->cancel($cancelled);
+        $this->artisan('queue:work', ['connection'=>'ip-audit','--queue'=>'ip-audit','--once'=>true,'--sleep'=>0])->assertSuccessful();
+        $this->assertSame('cancelled', $cancelled->fresh()->status);
+        $this->assertSame(2, $probe->calls);
+        $this->assertSame(0, DB::table('jobs')->count());
+    }
+
+    public function test_snapshot_preparation_resumes_across_jobs_without_duplicates(): void
+    {
+        $network = $this->segment('10.80.0.1',19);
+        $service = app(IpAuditService::class);
+        $run = $service->start($network->id);
+        $this->assertFalse($service->prepare($run));
+        $this->assertSame(4000,$run->results()->count());
+        $this->assertFalse($service->prepare($run));
+        $this->assertSame(8000,$run->results()->count());
+        $this->assertTrue($service->prepare($run));
+        $this->assertSame(8190,$run->results()->count());
+        $this->assertTrue($service->prepare($run));
+        $this->assertSame(8190,$run->results()->count());
+        $this->assertSame(8190,$run->counts()['pending']);
+    }
+
+    public function test_probe_error_distinct_from_no_reply_and_schedule_opt_in(): void
+    {
+        $this->assertSame('reply',IpAuditProbe::interpret(0,'time=0.31 ms')['status']);
+        $this->assertSame('no_reply',IpAuditProbe::interpret(1,'100% packet loss')['status']);
+        $this->assertSame('error',IpAuditProbe::interpret(1,'Destination Host Unreachable')['status']);
+        $this->assertSame('error',IpAuditProbe::interpret(2,'Permission denied')['status']);
+        $this->assertFalse(config('ip_audit.scheduled'));
+        $this->assertArrayHasKey('ip_audit.schedule_at',OperationalSettings::catalog());
+        $this->segment('10.60.0.1',30);
+        app(IpAuditService::class)->schedule();
+        $this->assertSame(0, IpAuditRun::count());
+        config(['ip_audit.scheduled'=>true]);
+        app(IpAuditService::class)->schedule();
+        $this->assertSame('Scheduler',IpAuditRun::sole()->requested_by);
+    }
+}

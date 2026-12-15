@@ -151,6 +151,44 @@ Scheduler kini mengirim job ping langsung ke queue monitoring, tanpa mengharuska
 
 Subnet adalah sumber pembentuk pool IP. Resource IP tidak menerima create/edit alamat bebas. Network menghitung derived fields di domain layer, menolak subnet overlap, menolak resize yang mengeluarkan IP aktif, serta menjaga assignment pada Device dan DeviceInterface.
 
+### Audit IP & Segmen
+
+Buka **Infrastruktur → Audit IP & Segmen** untuk memindai semua segmen, satu segmen,
+atau satu host IPv4. Riwayat menyimpan snapshot pencocokan seluruh interface device
+dan hasil ping secara terpisah dari health monitoring. PDF dan XLSX dari audit selesai
+mencakup semua host (bukan hanya hasil filter atau device terdaftar).
+
+Pada deployment, jalankan composer install sesuai lockfile, migrasi, lalu
+php artisan filament:upgrade dan php artisan filament:clear-cached-components
+sebelum membangun kembali cache aplikasi. Sediakan executable ping Linux (paket iputils-ping pada Debian/Ubuntu) yang dapat dijalankan
+oleh user web/worker dan routing menuju segmen organisasi yang disetujui. Gunakan
+**satu process Supervisor terpisah** pada queue berikut:
+
+~~~bash
+php artisan queue:work ip-audit --queue=ip-audit --sleep=2 --tries=3 --timeout=180
+~~~
+
+Koneksi database khusus memakai tabel jobs existing dengan retry_after 240.
+Gunakan cache bersama untuk web, scheduler, dan worker. Batas pemindaian 12 ping
+paralel, 96 host per job. Snapshot besar disiapkan dalam beberapa job. Jalankan
+worker pada satu host untuk seluruh audit.
+
+~~~bash
+php artisan dokumentasi:scan
+php artisan dokumentasi:scan --network=12
+php artisan dokumentasi:scan --network=12 --ip=10.1.2.3
+~~~
+
+Jadwal audit harian (default nonaktif), jam, dan retensi histori dapat diatur
+di **Administrator → Pengaturan → Monitoring**. Default retensi 90 hari.
+CIDR menggunakan pengaturan allowlist monitoring kualitas jaringan yang sudah ada;
+alamat di luar allowlist tetap dilaporkan sebagai tidak diizinkan, tanpa diping.
+Network/broadcast tidak termasuk host. Tidak merespons ICMP tidak membuktikan
+IP kosong atau perangkat mati. Audit tidak mengubah inventaris atau status monitoring
+rutin. Operator dapat membatalkan audit yang tertahan; batch aktif akan berhenti
+setelah selesai. Laporan PDF sangat besar dapat membutuhkan memori/waktu lebih dari
+Excel, yang menggunakan streaming XLSX; sesuaikan kapasitas PHP sesuai kebutuhan.
+
 ## Topology
 
 `DeviceConnection` adalah model graph canonical yang dituju. `Topology` tree lama tetap dipertahankan sementara sebagai compatibility layer dan disinkronkan selama masa transisi.
