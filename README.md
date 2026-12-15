@@ -157,6 +157,9 @@ Buka **Infrastruktur → Audit IP & Segmen** untuk memindai semua segmen, satu s
 atau satu host IPv4. Riwayat menyimpan snapshot pencocokan seluruh interface device
 dan hasil ping secara terpisah dari health monitoring. PDF dan XLSX dari audit selesai
 mencakup semua host (bukan hanya hasil filter atau device terdaftar).
+PDF full color berformat A4 landscape berisi ringkasan eksekutif, komposisi status,
+rekap segmen, jejak audit dan lampiran seluruh IP dengan warna klasifikasi konsisten.
+Status tidak merespons tetap tidak dianggap bukti device mati atau IP kosong.
 
 Pada deployment, jalankan composer install sesuai lockfile, migrasi, lalu
 php artisan filament:upgrade dan php artisan filament:clear-cached-components
