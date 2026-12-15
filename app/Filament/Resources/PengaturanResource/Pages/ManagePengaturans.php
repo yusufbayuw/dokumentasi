@@ -52,6 +52,30 @@ class ManagePengaturans extends Page
                 default => Forms\Components\TextInput::make($field)->maxLength(200)
                     ->required(! in_array($type,['csv','ports','emails','approved'],true)),
             };
+            if ($key === 'network_quality.allowed_cidrs') {
+                $component = Forms\Components\Textarea::make($field)->rows(4)->maxLength(30000)
+                    ->columnSpanFull()
+                    ->hintAction(Forms\Components\Actions\Action::make('syncSubnet')
+                        ->label('Sync Subnet')->icon('heroicon-o-arrow-path')
+                        ->visible(fn () => OperationalSettings::canEdit(auth()->user())
+                            && config('network_quality.allow_subnet_sync', true))
+                        ->modalHeading('Sync Subnet dari Jaringan')
+                        ->modalDescription('Pilih subnet yang benar-benar dikelola organisasi dan dapat dirutekan secara internal, termasuk subnet non-RFC1918 bila relevan. Konfirmasi akan langsung menambahkan subnet terpilih ke daftar tersimpan tanpa memindai jaringan. CIDR lama tetap dipertahankan; perubahan formulir lain tidak ikut disimpan. Perubahan CIDR yang belum disimpan akan digantikan oleh hasil sinkronisasi.')
+                        ->modalSubmitActionLabel('Izinkan & Sync')
+                        ->form([
+                            Forms\Components\CheckboxList::make('subnets')->label('Subnet terdaftar')
+                                ->options(fn () => app(OperationalSettings::class)->registeredSubnetOptions())
+                                ->columns(2)->searchable()->bulkToggleable()->required(),
+                        ])
+                        ->fillForm(fn () => ['subnets'=>array_keys(app(OperationalSettings::class)->registeredSubnetOptions())])
+                        ->action(function (array $data, Forms\Set $set): void {
+                            abort_unless(OperationalSettings::canEdit(auth()->user()), 403);
+                            $cidrs = app(OperationalSettings::class)->syncNetworkCidrs(auth()->user(), $data['subnets'] ?? []);
+                            $set(OperationalSettings::field('network_quality.allowed_cidrs'), implode(',', $cidrs));
+                            Notification::make()->title('Subnet berhasil disinkronkan')
+                                ->body(count($cidrs).' CIDR diizinkan. Jalankan audit baru untuk memeriksa jaringan.')->success()->send();
+                        }));
+            }
             $locked = ($spec['ceiling'] ?? false) && ! $defaults[$key];
             $help = $locked ? 'Belum diizinkan oleh operator server.' : ($spec['help'] ?? null);
             if (isset($spec['approval_key'])) {

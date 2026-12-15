@@ -74,6 +74,8 @@ return [
         'variation_bad_ms' => max($variation, $number('NETWORK_QUALITY_VARIATION_BAD_MS', 100, 1, 10000)),
     ],
     // Restrict active probes to trusted destinations, configurable by ICT.
+    // Optional server kill switch for explicit super-admin subnet approval.
+    'allow_subnet_sync' => (bool) env('NETWORK_QUALITY_ALLOW_SUBNET_SYNC', true),
     'allowed_cidrs' => array_values(array_filter(array_map(
         'trim',
         explode(',', (string) env('NETWORK_QUALITY_ALLOWED_CIDRS', '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16'))
