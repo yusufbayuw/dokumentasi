@@ -30,7 +30,7 @@ class CctvHealthOverview extends StatsOverviewWidget
             Stat::make('ISAPI terhubung',$i->get('connected',0))->description(count($s['issues']['isapi']).' kegagalan terakhir; '.$i->get('disabled',0).' belum aktif; '.($i->get('stale',0)+$i->get('unknown',0)).' perlu diperiksa')->color(count($s['issues']['isapi']) ? 'warning' : 'success'),
             Stat::make('Live View terkonfigurasi',$s['live'])->description('Bukan bukti video sedang tersedia'),
             Stat::make('Selisih waktu > '.config('cmdb.cctv.clock_tolerance_seconds',30).' s',$s['drift'])->description('Hanya pengukuran waktu yang valid')->color($s['drift'] ? 'warning' : 'gray'),
-            Stat::make('NVR bermasalah',$s['nvr_issues'])->description('Dari '.$s['nvr_total'].' NVR/DVR; lihat NVR Health')->color($s['nvr_issues']?'warning':'gray'),
+            Stat::make('NVR bermasalah',$s['nvr_issues'])->description('Dari '.$s['nvr_total'].' NVR/DVR; lihat NVR Center')->color($s['nvr_issues']?'warning':'gray'),
             Stat::make('Cek ISAPI otomatis',config('cmdb.cctv.health_enabled') ? 'Aktif' : 'Nonaktif')
                 ->description('Interval '.config('cmdb.cctv.health_interval_minutes',120).' menit; maks. '.config('cmdb.cctv.health_max_per_cycle',5).'/menit'),
         ];

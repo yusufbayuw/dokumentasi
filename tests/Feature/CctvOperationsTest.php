@@ -248,6 +248,8 @@ class CctvOperationsTest extends TestCase
             'http://192.168.42.24/ISAPI/System/deviceInfo'=>Http::response('<DeviceInfo><model>DS-NVR-QA</model><password>ignore</password></DeviceInfo>'),
             'http://192.168.42.24/ISAPI/ContentMgmt/Storage/hdd'=>Http::response('<hddList><hdd><id>1</id><status>ok</status><capacity>1048576</capacity><freeSpace>524288</freeSpace><hddPath>ignore</hddPath></hdd><hdd><id>2</id><status>error</status><capacity>1048576</capacity><freeSpace>0</freeSpace></hdd></hddList>'),
             'http://192.168.42.24/ISAPI/ContentMgmt/InputProxy/channels/status'=>Http::response('<InputProxyChannelStatusList><InputProxyChannelStatus><id>1</id><online>true</online><srcLogin>ignore</srcLogin></InputProxyChannelStatus><InputProxyChannelStatus><id>2</id><online>false</online></InputProxyChannelStatus></InputProxyChannelStatusList>'),
+            'http://192.168.42.24/ISAPI/ContentMgmt/InputProxy/channels'=>Http::response('<InputProxyChannelList xmlns="http://www.isapi.org/ver20/XMLSchema"><InputProxyChannel><id>1</id><name>Lab kamera</name><sourceInputPortDescriptor><ipAddress>192.168.254.2</ipAddress><userName>ignore</userName><password>ignore</password></sourceInputPortDescriptor></InputProxyChannel><InputProxyChannel><id>2</id><name>Gerbang</name><sourceInputPortDescriptor><ipAddress>invalid</ipAddress></sourceInputPortDescriptor></InputProxyChannel></InputProxyChannelList>'),
+            'http://192.168.42.24/ISAPI/ContentMgmt/StreamingProxy/channels'=>Http::response('<StreamingChannelList><StreamingChannel><id>101</id></StreamingChannel><StreamingChannel><id>102</id></StreamingChannel><StreamingChannel><id>201</id></StreamingChannel><StreamingChannel><id>../../bad</id></StreamingChannel></StreamingChannelList>'),
             'http://192.168.42.24/ISAPI/System/workingstatus/chanStatus?format=json'=>Http::response(['ChanStatus'=>[
                 ['chanNo'=>1,'record'=>1,'recordStatus'=>0],['chanNo'=>2,'record'=>0,'recordStatus'=>1,'secret'=>'ignore'],
             ]]),
@@ -265,11 +267,15 @@ class CctvOperationsTest extends TestCase
         $this->assertSame(1,$s['recording_faults']);
         $this->assertStringNotContainsString('ignore',json_encode($d->fresh()->cctvProfile->summary));
         $this->assertSame(1,CctvHealth::snapshot()['nvr_issues']);
-        Http::assertSentCount(4);
+        $channels = CctvRecorderHealth::channelDetails($d->fresh());
+        $this->assertSame(['id'=>1,'name'=>'Lab kamera','ip'=>'192.168.254.2','online'=>true,'recording'=>true,'exception'=>0,'stream'=>101],$channels[0]);
+        $this->assertNull($channels[1]['ip']);
+        $this->assertSame([101=>'Kanal 1 - Lab kamera',201=>'Kanal 2 - Gerbang'],CctvRecorderHealth::snapshotOptions($d->fresh()));
+        Http::assertSentCount(6);
         Http::assertNotSent(fn ($r)=>$r->method()!=='GET');
         $this->get(route('cctv.snapshot',['device'=>$d]))->assertForbidden();
         Livewire::test(NvrCenter::class)->assertSee('NVR 24')->mountTableAction('details',$d)
-            ->assertSee('DS-NVR-QA')->assertSee('Exception HDD',false);
+            ->assertSee('DS-NVR-QA')->assertSee('Lab kamera')->assertSee('192.168.254.2')->assertSee('Exception HDD',false);
     }
 
     public function test_nvr_unsupported_data_does_not_report_health_and_auth_failure_stops(): void
@@ -281,6 +287,8 @@ class CctvOperationsTest extends TestCase
                 ->push('<DeviceInfo><model>QA-NVR</model></DeviceInfo>'),
             'http://192.168.42.25/ISAPI/ContentMgmt/Storage/hdd'=>Http::sequence()->push('',404)->push('',401),
             'http://192.168.42.25/ISAPI/ContentMgmt/InputProxy/channels/status'=>Http::response('',404),
+            'http://192.168.42.25/ISAPI/ContentMgmt/InputProxy/channels'=>Http::response('',404),
+            'http://192.168.42.25/ISAPI/ContentMgmt/StreamingProxy/channels'=>Http::response('',404),
             'http://192.168.42.25/ISAPI/System/workingstatus/chanStatus?format=json'=>Http::response('',404),
         ]);
         app(CctvIsapi::class)->inspectRecorder($d,$this->admin);
@@ -288,13 +296,56 @@ class CctvOperationsTest extends TestCase
         $this->assertSame('unknown',$s['storage']);
         $this->assertNull($s['capacity_mb']);
         $this->assertNull($s['recording_faults']);
-        Http::assertSentCount(4);
+        Http::assertSentCount(6);
         try {
             app(CctvIsapi::class)->inspectRecorder($d->fresh(),$this->admin);
             $this->fail('NVR must stop after auth failure.');
         } catch (\App\Support\CctvProtocolException) {}
         $this->assertSame('failed',CctvHealth::isapi($d->fresh()));
-        Http::assertSentCount(6);
+        Http::assertSentCount(8);
+    }
+
+    public function test_nvr_snapshot_is_advertised_fresh_revision_bound_and_private(): void
+    {
+        $d = $this->camera(31,true,['summary'=>['recorder'=>[
+            'inventory'=>[['id'=>1,'name'=>'Lab','ip'=>'192.168.254.2']],
+            'streams'=>[101,201],
+        ]]]);
+        $camera = $this->camera(32);
+        $revision = $d->cctvProfile->revision;
+        $url = fn ($device,$stream,$rev) => route('cctv.nvr-snapshot',['device'=>$device,'stream'=>$stream,'revision'=>$rev]);
+        $jpeg = "\xFF\xD8\xFFsynthetic\xFF\xD9";
+        Http::fake([
+            'http://192.168.42.31/ISAPI/ContentMgmt/StreamingProxy/channels/101/picture?videoResolutionWidth=1920&videoResolutionHeight=1080'=>Http::sequence()->push($jpeg)->push('not-jpeg'),
+        ]);
+        $this->get($url($d,102,$revision))->assertNotFound();
+        $this->get($url($d,301,$revision))->assertNotFound();
+        $this->get($url($d,101,'wrong-revision'))->assertNotFound();
+        $this->get($url($camera,101,$camera->cctvProfile->revision))->assertForbidden();
+        Http::assertNothingSent();
+        Livewire::test(NvrCenter::class)->mountTableAction('channelSnapshot',$d)
+            ->setTableActionData(['stream'=>201])->assertSee('nvr-snapshot/201',false)
+            ->setTableActionData(['stream'=>101])->assertSee('Snapshot NVR')->assertSee('nvr-snapshot/101',false)->assertDontSee('nvr-snapshot/201',false);
+        Http::assertNothingSent();
+        $response = $this->get($url($d,101,$revision))->assertOk()->assertHeader('Content-Type','image/jpeg')
+            ->assertHeader('X-Content-Type-Options','nosniff');
+        $this->assertSame($jpeg,$response->getContent());
+        $this->assertStringContainsString('no-store',$response->headers->get('Cache-Control'));
+        $this->get($url($d,101,$revision))->assertStatus(503);
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn ($r) => $r->method() !== 'GET' || str_contains($r->url(),'192.168.254.2'));
+        $d->cctvProfile()->update(['checked_at'=>now()->subDays(2)]);
+        $this->get($url($d,101,$revision))->assertNotFound();
+        $reader = User::create(['name'=>'NVR reader','username'=>'nvr-snapshot-reader','is_active'=>true]);
+        $this->actingAs($reader)->get($url($d,101,$revision))->assertForbidden();
+        Http::assertSentCount(2);
+    }
+
+    public function test_nvr_channel_metadata_rejects_duplicates_and_unsafe_stream_ids(): void
+    {
+        $isapi = app(CctvIsapi::class);
+        $this->assertNull(CctvRecorderHealth::channelInventory($isapi->parse('<InputProxyChannelList><InputProxyChannel><id>1</id></InputProxyChannel><InputProxyChannel><id>1</id></InputProxyChannel></InputProxyChannelList>')));
+        $this->assertSame([101,409601],CctvRecorderHealth::streams($isapi->parse('<StreamingChannelList><StreamingChannel><id>101</id></StreamingChannel><StreamingChannel><id>102</id></StreamingChannel><StreamingChannel><id>101</id></StreamingChannel><StreamingChannel><id>409601</id></StreamingChannel><StreamingChannel><id>409701</id></StreamingChannel><StreamingChannel><id>../101</id></StreamingChannel></StreamingChannelList>')));
     }
 
     public function test_nvr_settings_never_enable_streaming_and_non_admin_cannot_access_pages(): void

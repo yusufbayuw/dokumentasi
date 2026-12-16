@@ -94,6 +94,113 @@ final class CctvRecorderHealth
         }
     }
 
+    private static function channelId(mixed $value): ?int
+    {
+        if ((! is_string($value) && ! is_int($value)) || ! preg_match('/^[1-9][0-9]{0,3}$/D', (string) $value)) {
+            return null;
+        }
+        $id = (int) $value;
+        return $id <= 4096 ? $id : null;
+    }
+
+    /** Only keep display metadata, never source credentials, URLs or raw XML. */
+    public static function channelInventory(DOMDocument $doc): ?array
+    {
+        $nodes = (new DOMXPath($doc))->query('/*[local-name()="InputProxyChannelList"]/*[local-name()="InputProxyChannel"]');
+        if ($nodes->length > 512) {
+            return null;
+        }
+        $rows = [];
+        foreach ($nodes as $node) {
+            if (! $node instanceof DOMElement || ! ($id = self::channelId(self::field($node, 'id')))) {
+                continue;
+            }
+            if (isset($rows[$id])) {
+                return null;
+            }
+            $ip = null;
+            foreach ($node->childNodes as $child) {
+                if ($child instanceof DOMElement && $child->localName === 'sourceInputPortDescriptor') {
+                    $candidate = self::field($child, 'ipAddress');
+                    $ip = filter_var($candidate, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? $candidate : null;
+                    break;
+                }
+            }
+            $rows[$id] = ['id'=>$id, 'name'=>self::field($node,'name'), 'ip'=>$ip];
+        }
+        return array_values($rows);
+    }
+
+    /** Main stream IDs explicitly advertised by the recorder's IP-stream list. */
+    public static function streams(DOMDocument $doc): ?array
+    {
+        $nodes = (new DOMXPath($doc))->query('/*[local-name()="StreamingChannelList"]/*[local-name()="StreamingChannel"]');
+        if ($nodes->length > 1536) {
+            return null;
+        }
+        $ids = [];
+        foreach ($nodes as $node) {
+            if (! $node instanceof DOMElement) {
+                continue;
+            }
+            $raw = self::field($node,'id');
+            if (! is_string($raw) || ! preg_match('/^[1-9][0-9]{2,5}$/D',$raw)) {
+                continue;
+            }
+            $stream = (int) $raw;
+            $channel = intdiv($stream,100);
+            if ($stream % 100 === 1 && self::channelId($channel)) {
+                $ids[$stream] = $stream;
+            }
+        }
+        return array_values($ids);
+    }
+
+    /** Combine matching numeric channel IDs; missing data is unknown, not offline. */
+    public static function channelDetails(Device $device): array
+    {
+        $data = $device->cctvProfile?->summary['recorder'] ?? [];
+        $rows = [];
+        foreach (['inventory','channels','recording'] as $source) {
+            $seen = [];
+            foreach ($data[$source] ?? [] as $entry) {
+                if (! is_array($entry) || ! ($id = self::channelId($entry['id'] ?? null))) {
+                    continue;
+                }
+                if (isset($seen[$id])) {
+                    // Conflicting duplicate status: show unknown for this source.
+                    foreach (match ($source) {'inventory'=>['name','ip'],'channels'=>['online'],default=>['recording','exception']} as $field) {
+                        $rows[$id][$field] = null;
+                    }
+                    continue;
+                }
+                $seen[$id] = true;
+                $rows[$id] ??= ['id'=>$id,'name'=>null,'ip'=>null,'online'=>null,'recording'=>null,'exception'=>null,'stream'=>null];
+                foreach (match ($source) {'inventory'=>['name','ip'],'channels'=>['online'],default=>['recording','exception']} as $field) {
+                    $rows[$id][$field] = $entry[$field] ?? null;
+                }
+            }
+        }
+        foreach ($data['streams'] ?? [] as $stream) {
+            if (! is_int($stream) || $stream % 100 !== 1 || ! ($id = self::channelId(intdiv($stream,100)))) {
+                continue;
+            }
+            $rows[$id] ??= ['id'=>$id,'name'=>null,'ip'=>null,'online'=>null,'recording'=>null,'exception'=>null,'stream'=>null];
+            $rows[$id]['stream'] = $stream;
+        }
+        ksort($rows, SORT_NUMERIC);
+        return array_values($rows);
+    }
+
+    public static function snapshotOptions(Device $device): array
+    {
+        if (CctvHealth::isapi($device) !== 'connected') {
+            return [];
+        }
+        return collect(self::channelDetails($device))->filter(fn ($row) => $row['stream'] !== null)
+            ->mapWithKeys(fn ($row) => [$row['stream'] => 'Kanal '.$row['id'].($row['name'] ? ' - '.$row['name'] : '')])->all();
+    }
+
     public static function summary(Device $device): array
     {
         $data = CctvHealth::isapi($device)==='connected' ? ($device->cctvProfile?->summary['recorder']??[]) : [];
