@@ -10,6 +10,7 @@ use App\Models\User;
 use App\NetworkMonitoring\TargetGuard;
 use App\Services\IpAuditProbe;
 use App\Services\IpAuditService;
+use App\Services\IpAuditIntelligence;
 use App\Support\OperationalSettings;
 use Filament\Facades\Filament;
 use Illuminate\Database\Schema\Blueprint;
@@ -137,6 +138,83 @@ class IpSegmentAuditTest extends TestCase
         $this->assertSame('=literal',$run->results()->where('ip','10.30.0.1')->sole()->device_names);
     }
 
+    public function test_intelligence_comparison_capacity_filters_and_reports_are_read_only(): void
+    {
+        $baseline = $this->fixture();
+        $run = $baseline->replicate();
+        $run->save();
+        foreach ($baseline->results()->get() as $row) {
+            $copy = $row->replicate();
+            $copy->ip_audit_run_id = $run->id;
+            $copy->save();
+        }
+        $run->results()->where('ip', '10.30.0.1')->update(['ping_status'=>'no_reply','classification'=>'known_no_reply']);
+        $run->results()->where('ip', '10.30.0.2')->update(['ping_status'=>'reply','classification'=>'known_active','device_names'=>'Renamed']);
+        $run->results()->where('ip', '10.30.0.3')->update(['ping_status'=>'error','classification'=>'error']);
+        $run->results()->where('ip', '10.30.0.5')->update(['ping_status'=>'no_reply','classification'=>'unassigned_no_reply']);
+        $before = DB::table('ip_audit_results')->orderBy('id')->get()->toArray();
+        $inventory = DB::table('ip_addresses')->orderBy('id')->get()->toArray();
+        $service = app(IpAuditIntelligence::class);
+        $this->assertTrue($service->comparable($run, $baseline));
+        $this->assertSame(['new_reply'=>1,'lost_reply'=>1,'unchanged'=>2,'unknown'=>4,'assignment'=>1], $service->changes($run, $baseline));
+        $this->assertSame('10.30.0.1', $service->results($run, $baseline)->where('reachability_change','lost_reply')->sole()->ip);
+        $this->assertSame('10.30.0.2', $service->results($run, $baseline)->where('assignment_change',1)->sole()->ip);
+        $this->assertNull($service->results($run, $baseline)->where('ip','10.30.0.3')->sole()->assignment_change);
+        $capacity = $service->capacity($run);
+        $this->assertSame(['segment'=>'10.30.0.0/29','total'=>6,'assigned'=>2,'active_unassigned'=>0,'candidate'=>3,'unverified'=>1,'unchecked'=>1,'usage'=>33.3],$capacity[0]);
+        $this->assertSame(2,$capacity[1]['unverified']);
+        $this->assertSame(0.0,$capacity[1]['usage']);
+
+        $this->actingAs($this->operator(false));
+        Livewire::test(IpSegmentAudit::class)
+            ->assertSet('baselineId',$baseline->id)->assertSee('Perubahan jaringan')
+            ->assertSee('Kapasitas subnet')->assertActionVisible('compare')
+            ->callAction('compare',['baseline'=>$baseline->id])->assertHasNoActionErrors()
+            ->filterTable('reachability_change','lost_reply')->assertCanSeeTableRecords(
+                $run->results()->where('ip','10.30.0.1')->get()
+            )->assertCanNotSeeTableRecords($run->results()->where('ip','10.30.0.2')->get());
+        $this->get(route('ip-audit.download',[$run->id,'pdf','baseline'=>$baseline->id]))->assertOk();
+        $xlsx = $this->get(route('ip-audit.download',[$run->id,'xlsx','baseline'=>$baseline->id]))->assertOk();
+        $path = $xlsx->baseResponse->getFile()->getPathname();
+        try {
+            $book = IOFactory::load($path);
+            $this->assertSame(['Ringkasan','Semua IP','Rekap Segmen','Temuan','Kapasitas Subnet','Ringkasan Perubahan','Perubahan IP'],$book->getSheetNames());
+            $this->assertSame(7,$book->getSheetByName('Perubahan IP')->getHighestRow());
+            $book->disconnectWorksheets();
+        } finally { @unlink($path); }
+        $this->assertEquals($before, DB::table('ip_audit_results')->orderBy('id')->get()->toArray());
+        $this->assertEquals($inventory, DB::table('ip_addresses')->orderBy('id')->get()->toArray());
+        $this->actingAs(User::create(['name'=>'Denied intelligence','username'=>'denied-intelligence']));
+        $this->get(route('ip-audit.download',[$run->id,'xlsx','baseline'=>$baseline->id]))->assertForbidden();
+    }
+
+    public function test_intelligence_rejects_incompatible_baselines_and_single_host_capacity(): void
+    {
+        $baseline = $this->fixture();
+        $run = $baseline->replicate();
+        $run->save();
+        $service = app(IpAuditIntelligence::class);
+        $this->assertTrue($service->comparable($run,$baseline));
+        $this->assertFalse($service->comparable($baseline,$run));
+        $run->probe_host = 'different-probe';
+        $this->assertFalse($service->comparable($run,$baseline));
+        $run->probe_host = $baseline->probe_host;
+        $run->status = 'failed';
+        $this->assertFalse($service->comparable($run,$baseline));
+        $this->assertSame([], $service->capacity($run));
+        $run->status = 'completed';
+        $scope = $run->scope;
+        $scope[0]['last'] = $scope[0]['first'];
+        $run->scope = $scope;
+        $run->scope_type = 'ip';
+        $run->save();
+        $this->assertFalse($service->comparable($run,$baseline));
+        $this->assertSame([], $service->capacity($run));
+        $this->assertNull($service->baseline($run,$baseline->id));
+        $this->actingAs($this->operator(false));
+        $this->get(route('ip-audit.download',[$run->id,'pdf','baseline'=>$baseline->id]))->assertStatus(422);
+    }
+
     public function test_segment_22_covers_every_host_in_bounded_batches_and_rejects_overlap(): void
     {
         $network=$this->segment('10.40.0.1',22);
@@ -180,7 +258,7 @@ class IpSegmentAuditTest extends TestCase
         $path=$xlsx->baseResponse->getFile()->getPathname();
         try {
             $book=IOFactory::load($path);
-            $this->assertSame(['Ringkasan','Semua IP','Rekap Segmen','Temuan'],$book->getSheetNames());
+            $this->assertSame(['Ringkasan','Semua IP','Rekap Segmen','Temuan','Kapasitas Subnet'],$book->getSheetNames());
             $sheet=$book->getSheetByName('Semua IP');
             $this->assertSame(9,$sheet->getHighestRow());
             $this->assertSame('=literal',(string) $sheet->getCell('E2')->getValue());
