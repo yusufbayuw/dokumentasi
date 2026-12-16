@@ -40,7 +40,7 @@ class IpAuditPdfReport
     private float $y;
     private const MARGIN = 32;
 
-    public function render(IpAuditRun $run): string
+    public function render(IpAuditRun $run, ?IpAuditRun $baseline = null): string
     {
         $pdf = new Dompdf(['defaultPaperSize' => 'a4', 'defaultPaperOrientation' => 'landscape']);
         $this->canvas = $pdf->getCanvas();
@@ -53,6 +53,7 @@ class IpAuditPdfReport
         $counts = $run->counts();
         $this->overview($run, $counts);
         $this->segmentSummary($run, $counts);
+        $this->intelligence($run, $baseline);
         $this->details($run);
 
         $this->canvas->page_text(self::MARGIN, $this->height - 24, 'DOKUMENTASI  /  Audit IP #'.$run->id.'  /  Data internal', $this->font, 8, self::MUTED);
@@ -257,6 +258,61 @@ class IpAuditPdfReport
             $x += $columns[$i+1];
         }
         $this->y += 25;
+    }
+
+    private function intelligence(IpAuditRun $run, ?IpAuditRun $baseline): void
+    {
+        $service = app(IpAuditIntelligence::class);
+        $capacity = $service->capacity($run);
+        $compare = $baseline && $service->comparable($run, $baseline);
+        if (! $capacity && ! $compare) {
+            return;
+        }
+        $this->canvas->new_page();
+        $this->sectionHeader($run, 'NETWORK INTELLIGENCE', 'Perubahan dan kapasitas jaringan');
+        $this->y = 100;
+        if ($compare) {
+            $this->text(self::MARGIN, $this->y, 'Perbandingan audit #'.$baseline->id.' dengan #'.$run->id.' (cakupan dan host probe sama)', 11, self::INK, true);
+            $this->y += 24;
+            foreach ($service->changes($run, $baseline) as $key => $count) {
+                $this->text(self::MARGIN, $this->y, (IpAuditIntelligence::CHANGES[$key] ?? 'Dokumentasi berubah').': '.$this->number($count), 10, self::INK);
+                $this->y += 16;
+            }
+            $this->y += 8;
+            $this->text(self::MARGIN, $this->y, 'Dokumentasi berubah: jumlah/nama device atau interface berbeda; bukan identitas fisik.', 9, self::MUTED);
+            $this->y += 25;
+        }
+        if (! $capacity) {
+            return;
+        }
+        $this->text(self::MARGIN, $this->y, 'Kapasitas subnet berdasarkan snapshot', 11, self::INK, true);
+        $this->y += 18;
+        $columns = [135, 75, 100, 95, 95, 100, 95, $this->usable - 695];
+        $headers = ['Segmen', 'Host', 'Terdokumentasi', 'Aktif tanpa device', 'Kandidat tersedia', 'Belum diketahui', 'Cek tidak valid', 'Terdok./aktif (%)'];
+        $this->tableHeader($headers, $columns);
+        foreach ($capacity as $row) {
+            if ($this->y + 26 > $this->height - 80) {
+                $this->rule($this->height - 35);
+                $this->canvas->new_page();
+                $this->sectionHeader($run, 'NETWORK INTELLIGENCE', 'Kapasitas subnet (lanjutan)');
+                $this->y = 100;
+                $this->tableHeader($headers, $columns);
+            }
+            $x = self::MARGIN;
+            foreach (array_values($row) as $i => $value) {
+                if ($i === 0) {
+                    $this->text($x + 8, $this->y + 6, $value, 9, self::INK);
+                } else {
+                    $this->right($x + $columns[$i] - 8, $this->y + 6, (string) $value, 9, self::INK);
+                }
+                $x += $columns[$i];
+            }
+            $this->y += 23;
+        }
+        $this->y += 7;
+        $this->text(self::MARGIN, $this->y, 'Terpakai = terdokumentasi atau aktif; kandidat tersedia bukan jaminan IP kosong.', 9, self::MUTED);
+        $this->y += 13;
+        $this->text(self::MARGIN, $this->y, 'Belum diketahui = tanpa device dan tanpa hasil ping valid. Cek tidak valid dapat mencakup device terdokumentasi.', 9, self::MUTED);
     }
 
     private function details(IpAuditRun $run): void

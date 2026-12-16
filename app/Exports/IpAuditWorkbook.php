@@ -4,6 +4,7 @@ namespace App\Exports;
 
 use App\Models\IpAuditResult;
 use App\Models\IpAuditRun;
+use App\Services\IpAuditIntelligence;
 use OpenSpout\Common\Entity\Cell;
 use OpenSpout\Common\Entity\Cell\StringCell;
 use OpenSpout\Common\Entity\Row;
@@ -14,7 +15,7 @@ use OpenSpout\Writer\AutoFilter;
 
 class IpAuditWorkbook
 {
-    public function __construct(private IpAuditRun $run) {}
+    public function __construct(private IpAuditRun $run, private ?IpAuditRun $baseline = null) {}
 
     public function write(string $path): void
     {
@@ -41,8 +42,49 @@ class IpAuditWorkbook
                 $this->row($writer, [$row->segment, IpAuditResult::CLASSES[$row->classification], (int) $row->total]);
             }
             $this->detail($writer, true);
+            $this->intelligence($writer);
         } finally {
             $writer->close();
+        }
+    }
+
+    private function intelligence(Writer $writer): void
+    {
+        $service = app(IpAuditIntelligence::class);
+        if ($capacity = $service->capacity($this->run)) {
+            $writer->addNewSheetAndMakeItCurrent()->setName('Kapasitas Subnet');
+            $this->header($writer, ['Segmen', 'Total host', 'Terdokumentasi', 'Aktif tanpa device', 'Kandidat tersedia', 'Belum diketahui tanpa device', 'Pemeriksaan tidak valid', 'Terdokumentasi atau aktif (%)']);
+            foreach ($capacity as $segment) {
+                $this->row($writer, array_values($segment));
+            }
+            $this->row($writer, ['Kandidat tersedia bukan jaminan IP kosong.']);
+        }
+        if (! $this->baseline || ! $service->comparable($this->run, $this->baseline)) {
+            return;
+        }
+        $writer->addNewSheetAndMakeItCurrent()->setName('Ringkasan Perubahan');
+        $this->header($writer, ['Indikator', 'Nilai']);
+        $this->row($writer, ['Audit sebelumnya', $this->baseline->id]);
+        $this->row($writer, ['Audit saat ini', $this->run->id]);
+        foreach ($service->changes($this->run, $this->baseline) as $key => $count) {
+            $this->row($writer, [IpAuditIntelligence::CHANGES[$key] ?? 'Dokumentasi berubah', $count]);
+        }
+        $this->row($writer, ['Perubahan dokumentasi berdasarkan jumlah/nama device dan interface, bukan identitas fisik.']);
+        $headings = ['Segmen', 'IP', 'Respons sebelumnya', 'Respons sekarang', 'Perubahan respons', 'Device sebelumnya', 'Device sekarang', 'Interface sebelumnya', 'Interface sekarang', 'Dokumentasi berubah'];
+        $writer->addNewSheetAndMakeItCurrent()->setName('Perubahan IP');
+        $this->header($writer, $headings);
+        $count = 0;
+        $page = 1;
+        foreach ($service->results($this->run, $this->baseline)->where(fn ($q) => $q->where('reachability_change', '!=', 'unchanged')->orWhere('assignment_change', 1))->lazyById(1000) as $row) {
+            if ($count === 1048575) {
+                $writer->addNewSheetAndMakeItCurrent()->setName('Perubahan IP '.++$page);
+                $this->header($writer, $headings);
+                $count = 0;
+            }
+            $this->row($writer, [$row->segment, $row->ip, IpAuditResult::PING[$row->previous_ping] ?? '-', IpAuditResult::PING[$row->ping_status],
+                IpAuditIntelligence::CHANGES[$row->reachability_change], $row->previous_device, $row->device_names,
+                $row->previous_interfaces, $row->interfaces, $row->assignment_change === null ? 'Tidak dapat dibandingkan' : ($row->assignment_change ? 'Ya' : 'Tidak')]);
+            $count++;
         }
     }
 
