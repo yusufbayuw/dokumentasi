@@ -209,6 +209,22 @@ rutin. Operator dapat membatalkan audit yang tertahan; batch aktif akan berhenti
 setelah selesai. Laporan PDF sangat besar dapat membutuhkan memori/waktu lebih dari
 Excel, yang menggunakan streaming XLSX; sesuaikan kapasitas PHP sesuai kebutuhan.
 
+### Network Intelligence — Perubahan dan Kapasitas
+
+Pada audit selesai, halaman Audit IP & Segmen menampilkan ringkasan kapasitas
+setiap subnet yang dipindai penuh. Audit satu IP tidak dianggap audit kapasitas.
+Terdokumentasi berarti snapshot memiliki assignment device/interface; IP aktif
+tanpa assignment dihitung terpisah. Kandidat tersedia tidak menjamin IP kosong.
+Error, pending dan CIDR di luar izin tanpa assignment masuk kategori belum diketahui.
+
+Pilih Riwayat audit lalu Bandingkan audit untuk memilih hingga 100 audit sebelumnya
+yang selesai dengan cakupan (ID jaringan, CIDR, host awal/akhir) dan host probe sama.
+Perubahan respons hanya dihitung jika kedua ping valid; perubahan dokumentasi
+membandingkan nama/jumlah device dan interface snapshot, bukan identitas fisik.
+Gunakan filter perubahan untuk melihat IP terkait. PDF menyertakan ringkasan,
+XLSX juga menyertakan baris perubahan (termasuk yang tidak dapat dibandingkan).
+Tidak ada migrasi, probe, scheduler, queue atau perubahan inventaris tambahan.
+
 ## Topology
 
 `DeviceConnection` adalah model graph canonical yang dituju. `Topology` tree lama tetap dipertahankan sementara sebagai compatibility layer dan disinkronkan selama masa transisi.
