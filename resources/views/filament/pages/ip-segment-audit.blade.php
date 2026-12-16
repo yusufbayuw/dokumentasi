@@ -20,6 +20,25 @@
     </div>
     @if(($run = $this->run()) && $run->status === 'completed')
         @php($intelligence = app(\App\Services\IpAuditIntelligence::class))
+        @php($history = $intelligence->findingHistory($run))
+        @php($findings = $intelligence->findingSummary($run))
+        <x-filament::section heading="Prioritas tindak lanjut" collapsible>
+            <p class="text-sm text-gray-500">Audit ini dan {{ count($history) }} audit sebelumnya dengan cakupan dan host probe yang sama{{ $history ? ' (#'.implode(', #', $history).')' : '' }}.</p>
+            <div class="grid grid-cols-2 gap-4">
+                @foreach(['repeat', 'review'] as $key)
+                    <div class="rounded-lg border p-3">
+                        <x-filament::badge :color="$key === 'repeat' ? 'danger' : 'warning'">{{ \App\Services\IpAuditIntelligence::FINDING_PRIORITIES[$key] }}</x-filament::badge>
+                        <div class="text-xl font-semibold">{{ number_format($findings[$key]) }}</div>
+                    </div>
+                @endforeach
+            </div>
+            <ul class="list-disc pl-5 text-sm">
+                <li>IP merespons tanpa device: verifikasi pemilik dan dokumentasi inventaris.</li>
+                <li>IP terdaftar tidak merespons: periksa koneksi, kebijakan ICMP, dan assignment.</li>
+                <li>Dahulukan kondisi yang juga ditemukan pada minimal satu audit sebelumnya. Error, tanpa izin, dan data hilang bukan bukti kondisi berulang.</li>
+            </ul>
+            <p class="text-sm text-gray-500">Gunakan filter Prioritas temuan dan Klasifikasi pada tabel. Kemunculan dihitung per IP (bukan identitas fisik device); tidak harus berturut-turut.</p>
+        </x-filament::section>
         @if($baseline = $this->baseline())
             @php($changes = $intelligence->changes($run, $baseline))
             <x-filament::section heading="Perubahan jaringan" collapsible>

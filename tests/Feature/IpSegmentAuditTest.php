@@ -188,6 +188,63 @@ class IpSegmentAuditTest extends TestCase
         $this->get(route('ip-audit.download',[$run->id,'xlsx','baseline'=>$baseline->id]))->assertForbidden();
     }
 
+    public function test_recurring_findings_prioritize_current_valid_observations_only(): void
+    {
+        $first = $this->fixture();
+        $service = app(IpAuditIntelligence::class);
+        $this->assertSame(['repeat'=>0,'review'=>2,'none'=>6], $service->findingSummary($first));
+
+        $copyRun = function (IpAuditRun $source): IpAuditRun {
+            $copy = $source->replicate();
+            $copy->save();
+            foreach ($source->results()->get() as $row) {
+                $new = $row->replicate();
+                $new->ip_audit_run_id = $copy->id;
+                $new->save();
+            }
+            return $copy;
+        };
+
+        $older = $first;
+        $first = $copyRun($older);
+        $second = $copyRun($first);
+        $second->results()->where('ip','10.30.0.2')->update(['ping_status'=>'error','classification'=>'error']);
+        $second->results()->where('ip','10.30.0.3')->delete();
+        $unrelated = $copyRun($first);
+        $unrelated->update(['probe_host'=>'another-probe']);
+        $incomplete = $copyRun($first);
+        $incomplete->update(['status'=>'cancelled']);
+        $run = $copyRun($first);
+        $run->results()->where('ip','10.30.0.1')->update(['ping_status'=>'no_reply','classification'=>'known_no_reply']);
+        $run->results()->where('ip','10.30.0.4')->update(['ping_status'=>'reply','classification'=>'unknown_active']);
+
+        $before = DB::table('ip_audit_results')->orderBy('id')->get()->toArray();
+        $this->assertSame([$second->id, $first->id], $service->findingHistory($run));
+        $this->assertSame(['repeat'=>2,'review'=>2,'none'=>4], $service->findingSummary($run));
+        $rows = $service->findingsResults($run, $first)->get()->keyBy('ip');
+        foreach (['10.30.0.2','10.30.0.3'] as $ip) {
+            $this->assertSame('repeat', $rows[$ip]->finding_priority);
+            $this->assertEquals(2, $rows[$ip]->finding_observations);
+        }
+        foreach (['10.30.0.1','10.30.0.4'] as $ip) {
+            $this->assertSame('review', $rows[$ip]->finding_priority);
+            $this->assertEquals(1, $rows[$ip]->finding_observations);
+        }
+        $this->assertSame('none', $rows['10.30.0.5']->finding_priority);
+        $this->assertSame('none', $rows['192.0.2.1']->finding_priority);
+        $this->assertSame([], $service->findingSummary($incomplete));
+        $this->assertEquals(0, $service->findingsResults($incomplete)->orderBy('finding_observations')->first()->finding_observations);
+
+        $this->actingAs($this->operator(false));
+        Livewire::test(IpSegmentAudit::class)
+            ->assertSee('Prioritas tindak lanjut')
+            ->filterTable('finding_priority','repeat')
+            ->assertCanSeeTableRecords($run->results()->whereIn('ip',['10.30.0.2','10.30.0.3'])->get())
+            ->assertCanNotSeeTableRecords($run->results()->whereIn('ip',['10.30.0.1','10.30.0.4'])->get())
+            ->sortTable('finding_observations', 'desc');
+        $this->assertEquals($before, DB::table('ip_audit_results')->orderBy('id')->get()->toArray());
+    }
+
     public function test_intelligence_rejects_incompatible_baselines_and_single_host_capacity(): void
     {
         $baseline = $this->fixture();
