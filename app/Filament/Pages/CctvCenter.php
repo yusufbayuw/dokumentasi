@@ -62,7 +62,7 @@ class CctvCenter extends Page implements HasTable
                 Actions\Action::make('operations')->label('Riwayat operasi')->icon('heroicon-o-clock')->url(CctvOperations::getUrl()),
             ])->label('CCTV Action Group')->icon('heroicon-o-squares-2x2')->button(),
             Actions\Action::make('viewGroups')->label('Kelompok Live View')->icon('heroicon-o-video-camera')->url(CctvViewGroups::getUrl()),
-            Actions\Action::make('nvrHealth')->label('NVR Health')->icon('heroicon-o-circle-stack')->url(NvrCenter::getUrl()),
+            Actions\Action::make('nvrHealth')->label('NVR Center')->icon('heroicon-o-circle-stack')->url(NvrCenter::getUrl()),
         ];
     }
 

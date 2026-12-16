@@ -50,6 +50,20 @@ final class CctvController extends Controller
         }
     }
 
+    public function recorderSnapshot(Request $request, Device $device, string $stream, CctvIsapi $isapi): Response
+    {
+        CctvDevice::authorizeRecorder($device,$request->user());
+        $revision = $request->query('revision');
+        abort_unless(is_string($revision) && strlen($revision) <= 64,404);
+        try {
+            return $this->privateResponse($isapi->recorderSnapshot($device,$request->user(),(int)$stream,$revision),'image/jpeg');
+        } catch (HttpExceptionInterface $e) {
+            throw $e;
+        } catch (Throwable) {
+            return response('Snapshot NVR tidak tersedia.',503)->header('Cache-Control','no-store');
+        }
+    }
+
     private function privateResponse(string $body, string $mime): Response
     {
         return response($body, 200, [

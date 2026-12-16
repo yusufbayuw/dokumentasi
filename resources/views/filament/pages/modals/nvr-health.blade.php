@@ -20,22 +20,32 @@
             <p class="text-sm text-gray-500">Data HDD belum tersedia.</p>
         @endforelse
     </x-filament::section>
-    <x-filament::section heading="Status kanal IP">
-        @forelse ($data['channels'] ?? [] as $channel)
-            <div class="border-b border-gray-200 py-2 text-sm dark:border-gray-700">Kanal {{ $channel['id'] }} • {{ match($channel['online']) {true=>'Online',false=>'Offline',default=>'Belum diketahui'} }}</div>
-        @empty
-            <p class="text-sm text-gray-500">Status kanal IP belum tersedia.</p>
-        @endforelse
-    </x-filament::section>
-    <x-filament::section heading="Status rekaman yang dilaporkan NVR">
-        @forelse ($data['recording'] ?? [] as $channel)
-            <div class="border-b border-gray-200 py-2 text-sm dark:border-gray-700">
-                Kanal {{ $channel['id'] }} • {{ match($channel['recording']) {true=>'Sedang merekam',false=>'Tidak merekam saat dicek',default=>'Belum diketahui'} }}
-                • {{ match($channel['exception']) {0=>'Tidak ada exception dilaporkan',1=>'Exception HDD',2=>'Kamera offline',3=>'Exception lain',default=>'Exception belum diketahui'} }}
+    <x-filament::section heading="Kanal kamera dan rekaman">
+        @php($channels = \App\Support\CctvRecorderHealth::channelDetails($device))
+        @if ($channels)
+            <div class="overflow-x-auto">
+                <table class="w-full text-sm text-left">
+                    <thead><tr class="border-b"><th class="p-2">Kanal</th><th class="p-2">Nama kamera</th><th class="p-2">IP dilaporkan NVR</th><th class="p-2">Koneksi</th><th class="p-2">Rekaman</th><th class="p-2">Exception</th><th class="p-2">Snapshot</th></tr></thead>
+                    <tbody>
+                    @foreach ($channels as $channel)
+                        <tr class="border-b">
+                            <td class="p-2">{{ $channel['id'] }}</td>
+                            <td class="p-2">{{ $channel['name'] ?? '—' }}</td>
+                            <td class="p-2">{{ $channel['ip'] ?? '—' }}</td>
+                            <td class="p-2">
+                                <x-filament::badge :color="match($channel['online']) {true=>'success',false=>'danger',default=>'gray'}">{{ match($channel['online']) {true=>'Online',false=>'Offline',default=>'Belum diketahui'} }}</x-filament::badge>
+                            </td>
+                            <td class="p-2">{{ match($channel['recording']) {true=>'Sedang merekam',false=>'Tidak merekam saat dicek',default=>'Belum diketahui'} }}</td>
+                            <td class="p-2">{{ match($channel['exception']) {0=>'Tidak ada exception dilaporkan',1=>'Exception HDD',2=>'Kamera offline',3=>'Exception lain',default=>'Belum diketahui'} }}</td>
+                            <td class="p-2">{{ $channel['stream'] && $state === 'connected' ? 'Tersedia untuk dicoba' : 'Belum tersedia' }}</td>
+                        </tr>
+                    @endforeach
+                    </tbody>
+                </table>
             </div>
-        @empty
-            <p class="text-sm text-gray-500">Status rekaman belum tersedia atau tidak didukung firmware.</p>
-        @endforelse
-        <p class="mt-2 text-xs text-gray-500">Tidak merekam saat dicek belum tentu gangguan (jadwal/motion). Pemeriksaan ini bukan audit kelengkapan footage.</p>
+        @else
+            <p class="text-sm text-gray-500">Data kanal belum tersedia atau tidak didukung firmware.</p>
+        @endif
+        <p class="mt-2 text-xs text-gray-500">IP merupakan observasi NVR, bukan assignment inventaris. Nomor kanal dicocokkan sesuai ID yang dilaporkan. Tidak merekam saat dicek belum tentu gangguan (jadwal/motion). Pemeriksaan ini bukan audit kelengkapan footage.</p>
     </x-filament::section>
 </div>

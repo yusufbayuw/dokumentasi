@@ -105,7 +105,7 @@ final class CctvIsapi
                 throw new CctvProtocolException('Identitas NVR tidak terkonfirmasi.');
             }
             $data = [
-                'disks'=>null,'channels'=>null,'recording'=>null,
+                'disks'=>null,'channels'=>null,'recording'=>null,'inventory'=>null,'streams'=>null,
             ];
             try {
                 $doc = $this->xml($device,$p,'/ISAPI/ContentMgmt/Storage/hdd','hddList');
@@ -124,6 +124,17 @@ final class CctvIsapi
                 $data['recording'] = \App\Support\CctvRecorderHealth::recording($raw);
             } catch (CctvProtocolException $e) {
                 $this->throwOnAuthFailure($e);
+            }
+            foreach ([
+                'inventory'=>['/ISAPI/ContentMgmt/InputProxy/channels','InputProxyChannelList','channelInventory'],
+                'streams'=>['/ISAPI/ContentMgmt/StreamingProxy/channels','StreamingChannelList','streams'],
+            ] as $key=>[$path,$root,$parser]) {
+                try {
+                    $doc = $this->xml($device,$p,$path,$root);
+                    $data[$key] = \App\Support\CctvRecorderHealth::$parser($doc);
+                } catch (CctvProtocolException $e) {
+                    $this->throwOnAuthFailure($e);
+                }
             }
             $summary = ['identity'=>$identity,'recorder'=>$data];
             $p->newQuery()->whereKey($p->device_id)->where('revision',$p->revision)
@@ -260,6 +271,27 @@ final class CctvIsapi
         if (! str_starts_with($body, "\xFF\xD8\xFF") || ! str_ends_with($body, "\xFF\xD9")) {
             throw new CctvProtocolException('Kamera tidak mengembalikan snapshot JPEG yang valid.');
         }
+        return $body;
+    }
+
+    /** Recorder snapshots never connect directly to a discovered camera IP. */
+    public function recorderSnapshot(Device $device, User $actor, int $stream, string $revision): string
+    {
+        CctvDevice::authorizeRecorder($device,$actor);
+        $p = CctvDevice::profile($device);
+        $device->setRelation('cctvProfile',$p);
+        abort_unless($p->revision === $revision
+            && array_key_exists($stream, \App\Support\CctvRecorderHealth::snapshotOptions($device)),404);
+        $ip = CctvDevice::address($device);
+        $body = $this->request($device,$p,'GET','/ISAPI/ContentMgmt/StreamingProxy/channels/'.$stream.'/picture?videoResolutionWidth=1920&videoResolutionHeight=1080',null,8 * 1024 * 1024);
+        if (! str_starts_with($body, "\xFF\xD8\xFF") || ! str_ends_with($body, "\xFF\xD9")) {
+            throw new CctvProtocolException('NVR tidak mengembalikan snapshot JPEG yang valid.');
+        }
+        $fresh = $device->fresh();
+        abort_unless($fresh && CctvDevice::canManageRecorder($fresh,$actor)
+            && $fresh->cctvProfile?->revision === $revision
+            && CctvDevice::inventoryAddress($fresh) === $ip
+            && array_key_exists($stream, \App\Support\CctvRecorderHealth::snapshotOptions($fresh)),404);
         return $body;
     }
 

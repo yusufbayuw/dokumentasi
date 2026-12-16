@@ -26,7 +26,7 @@ class NvrCenter extends Page implements HasTable
     use InteractsWithTable;
 
     protected static bool $shouldRegisterNavigation = false;
-    protected static ?string $title = 'NVR Health';
+    protected static ?string $title = 'NVR Center';
     protected static ?string $slug = 'cctv/nvr';
     protected static string $view = 'filament.pages.cctv-nvr';
 
@@ -82,6 +82,11 @@ class NvrCenter extends Page implements HasTable
                     ->badge()->color(fn ($state)=>match($state){'normal'=>'success','problem'=>'danger',default=>'gray'}),
                 Tables\Columns\TextColumn::make('capacity')->label('Kapasitas (GB)')->state(fn (Device $d)=>self::gb(CctvRecorderHealth::summary($d)['capacity_mb']))->placeholder('—'),
                 Tables\Columns\TextColumn::make('free')->label('Sisa (GB)')->state(fn (Device $d)=>self::gb(CctvRecorderHealth::summary($d)['free_mb']))->placeholder('—'),
+                Tables\Columns\TextColumn::make('storage_used')->label('HDD terpakai (%)')->state(function (Device $d) {
+                    $s = CctvRecorderHealth::summary($d);
+                    return $s['capacity_mb'] > 0 && $s['free_mb'] !== null
+                        ? round(100 * ($s['capacity_mb'] - $s['free_mb']) / $s['capacity_mb'],1) : null;
+                })->placeholder('—')->toggleable(),
                 Tables\Columns\TextColumn::make('channel_status')->label('Kanal online/offline')->state(function (Device $d) {
                     $s = CctvRecorderHealth::summary($d);
                     return $s['online']===null?null:$s['online'].' / '.$s['offline'];
@@ -112,6 +117,26 @@ class NvrCenter extends Page implements HasTable
                 Tables\Actions\Action::make('check')->label('Periksa')->icon('heroicon-o-signal')
                     ->visible(fn (Device $d)=>(bool)$d->cctvProfile?->enabled)->requiresConfirmation()
                     ->action(fn (Device $record)=>$this->queueChecks([$record->id])),
+                Tables\Actions\Action::make('channelSnapshot')->label('Snapshot kanal')->icon('heroicon-o-camera')
+                    ->visible(fn (Device $record) => CctvRecorderHealth::snapshotOptions($record) !== [])
+                    ->modalHeading(fn (Device $record) => 'Snapshot NVR — '.$record->nama)
+                    ->form([
+                        F\Select::make('stream')->label('Kanal kamera')->searchable()->live()
+                            ->options(fn (Device $record) => CctvRecorderHealth::snapshotOptions($record)),
+                        F\Placeholder::make('viewer')->hiddenLabel()
+                            ->content(function (\Filament\Forms\Get $get, Device $record) {
+                                CctvDevice::authorizeRecorder($record,auth()->user());
+                                $stream = $get('stream');
+                                if ((! is_string($stream) && ! is_int($stream)) || ! array_key_exists($stream,CctvRecorderHealth::snapshotOptions($record))) {
+                                    return 'Pilih kanal untuk mengambil snapshot.';
+                                }
+                                return view('filament.pages.modals.nvr-snapshot',[
+                                    'viewerKey'=>$record->id.'-'.$stream.'-'.$record->cctvProfile->revision,
+                                    'snapshotUrl'=>route('cctv.nvr-snapshot',['device'=>$record,'stream'=>$stream,'revision'=>$record->cctvProfile->revision]),
+                                    'cameraName'=>$record->nama.' / '.CctvRecorderHealth::snapshotOptions($record)[$stream],
+                                ]);
+                            }),
+                    ])->modalSubmitAction(false)->modalCancelActionLabel('Tutup')->modalWidth('7xl'),
                 Tables\Actions\Action::make('details')->label('Detail')->icon('heroicon-o-eye')
                     ->modalHeading(fn (Device $record)=>'NVR — '.$record->nama)
                     ->modalContent(function (Device $record) {

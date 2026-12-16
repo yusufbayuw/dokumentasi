@@ -92,13 +92,35 @@ In Administrator > Pengaturan > CCTV, enable automatic read-only ISAPI checks an
 
 Notifications aggregate offline cameras, ISAPI errors, measured clock drift and NVR errors for active super-admins, at most one new-issue summary per hour. Stale and unsupported results remain explicitly unknown; they are not treated as confirmed outages. The existing scheduler, shared cache and asynchronous worker must be healthy.
 
-### NVR Health (read-only)
+### NVR Center (read-only)
 
-Register the actual recorder in Perangkat with a type name or code containing NVR, DVR or XVR. Open CCTV Center > NVR Health, configure the existing management IP and a manually supplied, authorized ISAPI account (read-only privilege where supported), then use Periksa. NVRs cannot be selected by camera password provisioning, camera Live View or camera write operations. The same approved CIDR and TLS rules apply.
+Register the actual recorder in Perangkat with a type name or code containing NVR, DVR or XVR. Open CCTV Center > NVR Center, configure the existing management IP and a manually supplied, authorized ISAPI account (read-only privilege where supported), then use Periksa. NVRs cannot be selected by camera password provisioning, camera Live View or camera write operations. The same approved CIDR and TLS rules apply.
 
 For Hikvision-compatible firmware, the collector uses fixed GET endpoints for identity, HDD list, digital channel status, and current recording status. It stores only the needed disk/channel status and numeric capacity data, not raw responses or credentials. NVR detail is shown in a modal. Missing/unsupported/invalid data is unknown, never healthy; empty disk slots are not interpreted as disk failures. A channel not recording at the instant of inspection may be scheduled or motion-triggered; only explicit recording exceptions are flagged. An observed recording state does not establish complete footage, retention, or playback health. The NVR collector supports the same opt-in schedule after a successful manual read. Model-specific compatibility must be verified against physical NVRs before relying on notifications.
 
 Protocol reference: Hikvision Intelligent Security API (General Application) Developer Guide, HDD management and channel status, and Hikvision IP Surveillance API (RaCM Part) User Guide. The implementation does not include disk formatting, NVR channel configuration, playback, retention verification, or retrieval of recorded video.
+
+### NVR channel discovery and snapshots
+
+On the existing recorder check, two additional fixed GET requests read the IP
+channel inventory and advertised IP streaming channels. Only numeric IDs, channel
+name and valid reported IPv4 are retained; credentials, URLs, raw XML and other
+fields are ignored. Channel details combine matching numeric IDs from inventory,
+online and recording observations; unknown values remain unknown. The reported
+camera IP is not contacted, automatically registered or assumed to match CMDB.
+
+After a successful fresh inspection, **Snapshot kanal** shows explicitly advertised
+main streams from the recorder's StreamingProxy channel list. Select a channel to
+fetch a same-origin JPEG in the in-page viewer or refresh manually. Each request
+checks active super-admin access, recorder type, current profile revision, approved
+management IP and fresh advertised stream list. No images are saved and no new
+permissions, worker, scheduler, MediaMTX stream or device writes are needed.
+Unsupported firmware, access denied or unavailable JPEG results in an error,
+not a fallback to an arbitrary channel or direct camera request.
+
+Protocol reference: Hikvision third-party integration webinar, Common ISAPI URL
+(NVR IP-channel capture), https://www.hikvision.com/content/dam/hikvision/vn/webinar/Thang3_Hikvision_Tich_Hop_He_Thong_Overview-of-3rd-Party-Integration.pdf .
+Verify the exact model/firmware on an authorized physical NVR before relying on snapshot support.
 
 ## Diagnostics
 

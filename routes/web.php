@@ -27,6 +27,8 @@ Route::middleware(['auth'])->prefix('cctv/{device}')->group(function (): void {
         ->where('quality', 'sd|hd')->middleware('throttle:32,1')->name('cctv.start');
     Route::get('snapshot', [\App\Http\Controllers\CctvController::class, 'snapshot'])
         ->middleware('throttle:30,1')->name('cctv.snapshot');
+    Route::get('nvr-snapshot/{stream}', [\App\Http\Controllers\CctvController::class, 'recorderSnapshot'])
+        ->where('stream', '[1-9][0-9]{2,5}')->middleware('throttle:30,1')->name('cctv.nvr-snapshot');
     Route::get('hls/{quality}/{revision}/{asset}', [\App\Http\Controllers\CctvController::class, 'hls'])
         ->where(['quality' => 'sd|hd', 'revision' => '[a-f0-9]{32}', 'asset' => '[a-zA-Z0-9_-]+\.(m3u8|ts|mp4|m4s)'])
         ->name('cctv.hls');
