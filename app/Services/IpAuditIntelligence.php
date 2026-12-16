@@ -88,6 +88,63 @@ class IpAuditIntelligence
         ]);
     }
 
+    public const FINDING_PRIORITIES = [
+        'repeat' => 'Prioritas tinggi — berulang',
+        'review' => 'Perlu ditinjau',
+        'none' => 'Bukan temuan prioritas',
+    ];
+
+    /** Latest two compatible completed audits, independent of the comparison selector. */
+    public function findingHistory(IpAuditRun $run): array
+    {
+        return array_slice(array_keys($this->baselines($run)), 0, 2);
+    }
+
+    public function findingsResults(IpAuditRun $run, ?IpAuditRun $baseline = null): Builder
+    {
+        $rows = $this->results($run, $baseline);
+        if ($run->status !== 'completed') {
+            // Keep sorting safe when switching from a completed to an active run.
+            return $rows->select('ip_audit_results.*')
+                ->selectRaw("0 as finding_observations, 'none' as finding_priority");
+        }
+
+        // Only valid current findings count. Match the same IP and subnet;
+        // repetition describes an IP observation, not the identity of a device.
+        $finding = "(c.ping_status = 'reply' AND c.device_count = 0) OR (c.ping_status = 'no_reply' AND c.device_count > 0)";
+        $prior = DB::table('ip_audit_results as h')
+            ->whereIn('h.ip_audit_run_id', $this->findingHistory($run))
+            ->whereColumn('h.network_id', 'c.network_id')
+            ->whereColumn('h.segment', 'c.segment')
+            ->whereColumn('h.ip_numeric', 'c.ip_numeric')
+            ->whereRaw("((c.ping_status = 'reply' AND c.device_count = 0 AND h.ping_status = 'reply' AND h.device_count = 0)
+                OR (c.ping_status = 'no_reply' AND c.device_count > 0 AND h.ping_status = 'no_reply' AND h.device_count > 0))")
+            ->selectRaw('COUNT(*)');
+
+        $observations = DB::query()->fromSub($rows->toBase(), 'c')->select('c.*')
+            ->selectRaw("CASE WHEN ($finding) THEN 1 ELSE 0 END as current_finding")
+            ->selectSub($prior, 'previous_findings');
+
+        $ranked = DB::query()->fromSub($observations, 'f')->select('f.*')
+            ->selectRaw("current_finding + previous_findings as finding_observations")
+            ->selectRaw("CASE WHEN current_finding = 0 THEN 'none'
+                WHEN previous_findings > 0 THEN 'repeat' ELSE 'review' END as finding_priority");
+
+        return IpAuditResult::query()->fromSub($ranked, 'ip_audit_results');
+    }
+
+    public function findingSummary(IpAuditRun $run): array
+    {
+        if ($run->status !== 'completed') {
+            return [];
+        }
+        $counts = $this->findingsResults($run)->toBase()
+            ->selectRaw('finding_priority, COUNT(*) as total')
+            ->groupBy('finding_priority')->pluck('total', 'finding_priority')
+            ->map(fn ($count) => (int) $count)->all();
+        return array_replace(array_fill_keys(array_keys(self::FINDING_PRIORITIES), 0), $counts);
+    }
+
     public function capacity(IpAuditRun $run): array
     {
         if ($run->status !== 'completed') {

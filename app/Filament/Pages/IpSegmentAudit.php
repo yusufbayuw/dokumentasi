@@ -106,7 +106,7 @@ class IpSegmentAudit extends Page implements HasTable
     public function table(Table $table): Table
     {
         return $table->query(fn () => ($run = $this->run())
-            ? app(IpAuditIntelligence::class)->results($run, $this->baseline())
+            ? app(IpAuditIntelligence::class)->findingsResults($run, $this->baseline())
             : IpAuditResult::query()->whereRaw('1 = 0'))
             ->columns([
                 Tables\Columns\TextColumn::make('segment')->label('Segmen')->searchable()->sortable(),
@@ -118,6 +118,12 @@ class IpSegmentAudit extends Page implements HasTable
                 Tables\Columns\TextColumn::make('interfaces')->label('Interface')->toggleable(isToggledHiddenByDefault:true),
                 Tables\Columns\TextColumn::make('latency_ms')->label('Latency (ms)')->sortable(),
                 Tables\Columns\TextColumn::make('classification')->label('Klasifikasi')->badge()->formatStateUsing(fn ($state) => IpAuditResult::CLASSES[$state])->color(fn ($state) => match($state) {'known_active'=>'success','known_no_reply','error'=>'danger','unknown_active'=>'warning',default=>'gray'}),
+                Tables\Columns\TextColumn::make('finding_priority')->label('Prioritas temuan')->badge()
+                    ->formatStateUsing(fn ($state) => IpAuditIntelligence::FINDING_PRIORITIES[$state] ?? '-')
+                    ->color(fn ($state) => match ($state) {'repeat'=>'danger','review'=>'warning',default=>'gray'})
+                    ->visible(fn () => $this->run()?->status === 'completed'),
+                Tables\Columns\TextColumn::make('finding_observations')->label('Kemunculan temuan')
+                    ->sortable()->visible(fn () => $this->run()?->status === 'completed'),
                 Tables\Columns\TextColumn::make('previous_ping')->label('Ping sebelumnya')->badge()
                     ->formatStateUsing(fn ($state) => IpAuditResult::PING[$state] ?? '-')->placeholder('-')->toggleable(isToggledHiddenByDefault: true)
                     ->visible(fn () => $this->baseline() !== null),
@@ -140,6 +146,11 @@ class IpSegmentAudit extends Page implements HasTable
                 Tables\Filters\Filter::make('assignment_changed')->label('Dokumentasi berubah')
                     ->visible(fn () => $this->baseline() !== null)
                     ->query(fn ($query) => $this->baseline() ? $query->where('assignment_change', 1) : $query),
+                Tables\Filters\SelectFilter::make('finding_priority')->label('Prioritas temuan')
+                    ->options(IpAuditIntelligence::FINDING_PRIORITIES)
+                    ->visible(fn () => $this->run()?->status === 'completed')
+                    ->query(fn ($query, array $data) => $this->run()?->status === 'completed' && filled($data['value'] ?? null)
+                        ? $query->where('finding_priority', $data['value']) : $query),
                 Tables\Filters\SelectFilter::make('classification')->label('Klasifikasi')->options(IpAuditResult::CLASSES),
             ])->defaultSort('ip_numeric')->poll(fn () => in_array($this->run()?->status, IpAuditRun::ACTIVE, true) ? '10s' : null)->paginated([25,50,100]);
     }

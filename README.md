@@ -225,6 +225,17 @@ Gunakan filter perubahan untuk melihat IP terkait. PDF menyertakan ringkasan,
 XLSX juga menyertakan baris perubahan (termasuk yang tidak dapat dibandingkan).
 Tidak ada migrasi, probe, scheduler, queue atau perubahan inventaris tambahan.
 
+### Network Intelligence — Prioritas tindak lanjut
+
+Audit selesai menampilkan prioritas untuk IP merespons tanpa device dan IP
+terdokumentasi yang tidak merespons. Temuan saat ini mendapat prioritas tinggi
+jika kondisi yang sama teramati pada minimal satu dari maksimal dua audit
+sebelumnya yang kompatibel (cakupan dan host probe sama); jika tidak, statusnya
+perlu ditinjau. Ini bukan bukti bahwa perangkat fisik sama atau mati. Error,
+tanpa izin dan data hilang tidak dihitung sebagai kemunculan. Gunakan filter
+Prioritas temuan dan Klasifikasi pada tabel untuk tindak lanjut. Analisis
+read-only memakai histori existing; tidak mengubah inventaris atau jadwal.
+
 ## Topology
 
 `DeviceConnection` adalah model graph canonical yang dituju. `Topology` tree lama tetap dipertahankan sementara sebagai compatibility layer dan disinkronkan selama masa transisi.
