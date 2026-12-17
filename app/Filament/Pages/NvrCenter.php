@@ -9,6 +9,7 @@ use App\Services\DeviceHealthService;
 use App\Support\CctvDevice;
 use App\Support\CctvHealth;
 use App\Support\CctvRecorderHealth;
+use App\Support\CctvRecorderInventory;
 use App\Support\MenuXlsx;
 use Filament\Actions\Action;
 use Filament\Forms\Components as F;
@@ -140,9 +141,22 @@ class NvrCenter extends Page implements HasTable
                 Tables\Actions\Action::make('details')->label('Detail')->icon('heroicon-o-eye')
                     ->modalHeading(fn (Device $record)=>'NVR — '.$record->nama)
                     ->modalContent(function (Device $record) {
-                        CctvDevice::authorizeRecorder($record,auth()->user());
-                        return view('filament.pages.modals.nvr-health',['device'=>$record]);
+                        return view('filament.pages.modals.nvr-health',[
+                            'device'=>$record, 'reconciliation'=>CctvRecorderInventory::compare($record,auth()->user()),
+                        ]);
                     })->modalSubmitAction(false)->modalCancelActionLabel('Tutup')->modalWidth('7xl'),
+                Tables\Actions\Action::make('exportChannels')->label('Ekspor kanal XLSX')->icon('heroicon-o-arrow-down-tray')
+                    ->visible(fn (Device $record) => CctvHealth::isapi($record) === 'connected' && CctvRecorderHealth::channelDetails($record) !== [])
+                    ->action(function (Device $record) {
+                        $audit = CctvRecorderInventory::compare($record,auth()->user());
+                        abort_unless($audit['fresh'] && $audit['rows'] !== [],409);
+                        return MenuXlsx::downloadRows('nvr-kanal-'.$record->id,
+                            ['NVR','Waktu cek NVR','Kanal','Nama dilaporkan','IPv4 dilaporkan','Rekonsiliasi IP (bukan identitas)','Kandidat/perangkat CMDB','Jumlah perangkat CMDB'],
+                            array_map(fn ($row) => [
+                                $record->nama,$record->cctvProfile->checked_at->toDateTimeString(),$row['id'],$row['name'],$row['ip'],
+                                CctvRecorderInventory::LABELS[$row['inventory_status']],$row['inventory_name'],$row['inventory_count'],
+                            ],$audit['rows']));
+                    }),
             ])->defaultSort('nama')->paginated([10,25,50])
             ->emptyStateHeading('Belum ada NVR/DVR dalam inventaris')
             ->emptyStateDescription('Gunakan tipe perangkat dengan kode atau nama NVR, DVR, atau XVR. Konfigurasikan akun ISAPI secara manual.');
