@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use App\Services\WazuhManagerClient;
+use App\Support\WazuhAgentInventory;
 use Filament\Actions\Action;
 use Filament\Pages\Page;
 use Livewire\Attributes\Locked;
@@ -83,5 +84,8 @@ class SocWazuh extends Page
     {
         abort_unless(static::canAccess(), 403);
         $this->snapshot = app(WazuhManagerClient::class)->inventory(auth()->user(), $offset);
+        if ($this->snapshot['status'] === 'connected') {
+            $this->snapshot['agents'] = WazuhAgentInventory::reconcile($this->snapshot['agents'], auth()->user());
+        }
     }
 }

@@ -62,6 +62,78 @@ class WazuhSocTest extends TestCase
         ]);
     }
 
+    public function test_cmdb_reconciliation_is_read_only_and_distinguishes_candidates_conflicts_and_unknowns(): void
+    {
+        $network = DB::table('networks')->insertGetId([
+            'address' => '192.0.2.0', 'netmask' => '255.255.255.0', 'netmask_original' => 24,
+            'network' => '192.0.2.0', 'broadcast' => '192.0.2.255', 'hostMin' => '192.0.2.1',
+            'hostMax' => '192.0.2.254', 'hostPerNet' => '254',
+        ]);
+        $type = DB::table('type_devices')->insertGetId(['nama' => 'Server', 'kode' => 'SRV', 'keterangan' => 'QA']);
+        $ips = [];
+        foreach ([20, 21, 22] as $suffix) {
+            $ips[$suffix] = DB::table('ip_addresses')->insertGetId([
+                'network_id' => $network, 'nama' => '192.0.2.'.$suffix, 'status' => true,
+            ]);
+        }
+        $legacy = DB::table('devices')->insertGetId(['nama' => 'Server A', 'type_device_id' => $type, 'ip_address_id' => $ips[20]]);
+        $interface = DB::table('devices')->insertGetId(['nama' => 'Server B', 'type_device_id' => $type]);
+        DB::table('devices')->insertGetId(['nama' => 'Server C', 'type_device_id' => $type, 'ip_address_id' => $ips[22]]);
+        DB::table('devices')->insert(['nama' => 'Server C', 'type_device_id' => $type]);
+        $numeric = DB::table('devices')->insertGetId(['nama' => '0', 'type_device_id' => $type]);
+        DB::table('device_interfaces')->insert([
+            ['device_id' => $legacy, 'name' => 'eth0', 'ip_address_id' => $ips[20], 'is_management' => true],
+            ['device_id' => $interface, 'name' => 'eth0', 'ip_address_id' => $ips[21], 'is_management' => false],
+            ['device_id' => $interface, 'name' => 'eth1', 'ip_address_id' => $ips[22], 'is_management' => false],
+        ]);
+        $items = [
+            ['id' => '001', 'ip' => '192.0.2.20', 'name' => 'SERVER A'],
+            ['id' => '002', 'ip' => '192.0.2.21', 'name' => 'unmatched hostname'],
+            ['id' => '003', 'ip' => '192.0.2.22', 'name' => null],
+            ['id' => '004', 'ip' => '192.0.2.20', 'name' => 'Server B'],
+            ['id' => '005', 'ip' => 'any', 'name' => 'Server C'],
+            ['id' => '006', 'ip' => '192.0.2.250', 'name' => 'unmatched'],
+            ['id' => '007', 'ip' => 'any', 'name' => null],
+            ['id' => '008', 'ip' => 'any', 'name' => 'Server B'],
+            ['id' => '000', 'ip' => '192.0.2.20', 'name' => 'Server A'],
+            ['id' => '009', 'ip' => '127.0.0.1', 'name' => null],
+            ['id' => '010', 'ip' => 'any', 'name' => '0'],
+        ];
+        $before = DB::table('devices')->orderBy('id')->get()->toArray();
+        $beforeInterfaces = DB::table('device_interfaces')->orderBy('id')->get()->toArray();
+        $this->fakeInventory($this->envelope($items));
+        $page = Livewire::test(SocWazuh::class)->call('refreshInventory')
+            ->assertSet('snapshot.status', 'connected')
+            ->assertSee('Rekonsiliasi CMDB')->assertSee('Kandidat unik (IP)')
+            ->assertSee('Konflik IP dan nama')->assertSee('Ambigu')->assertSee('Belum terpetakan');
+        $mapped = array_column($page->get('snapshot')['agents'], 'cmdb');
+        $this->assertSame([
+            'candidate', 'candidate', 'ambiguous', 'conflict', 'ambiguous', 'unmapped',
+            'unknown', 'name_candidate', 'manager', 'unknown', 'name_candidate',
+        ], array_column($mapped, 'status'));
+        $this->assertSame($legacy, $mapped[0]['device_id']);
+        $this->assertSame(1, $mapped[0]['ip_matches']);
+        $this->assertSame(1, $mapped[0]['name_matches']);
+        $this->assertSame($interface, $mapped[1]['device_id']);
+        $this->assertSame(2, $mapped[2]['ip_matches']);
+        $this->assertSame(2, $mapped[4]['name_matches']);
+        $this->assertSame($interface, $mapped[7]['device_id']);
+        $this->assertNull($mapped[8]['ip_matches']);
+        $this->assertSame($numeric, $mapped[10]['device_id']);
+        foreach ([2, 3, 4, 5, 6, 8, 9] as $index) {
+            $this->assertNull($mapped[$index]['device_id']);
+        }
+        $this->assertEquals($before, DB::table('devices')->orderBy('id')->get()->toArray());
+        $this->assertEquals($beforeInterfaces, DB::table('device_interfaces')->orderBy('id')->get()->toArray());
+        Http::assertSentCount(2);
+    }
+
+    public function test_reconciliation_rejects_unauthorized_actor(): void
+    {
+        $this->expectException(HttpException::class);
+        \App\Support\WazuhAgentInventory::reconcile([], null);
+    }
+
     public function test_disabled_and_unauthorized_users_cannot_read_or_navigate(): void
     {
         Http::fake();
