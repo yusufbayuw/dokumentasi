@@ -27,12 +27,12 @@
                 @else
                     Tidak ada entri pada halaman ini ({{ $snapshot['total'] }} entri dapat dibaca). Periksa ulang jika inventaris berubah.
                 @endif
-                Status berasal dari Wazuh pada saat pemeriksaan, bukan hasil ping Dokumentasi.
+                Status berasal dari Wazuh pada saat pemeriksaan, bukan hasil ping Dokumentasi. Pemetaan CMDB hanya kandidat berdasarkan IP atau nama pada halaman ini, bukan identitas terkonfirmasi.
             </p>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-sm">
                     <thead><tr class="border-b dark:border-gray-700">
-                        @foreach (['ID', 'Nama', 'IP', 'Status', 'Versi agent', 'OS', 'Keep-alive terakhir'] as $heading)
+                        @foreach (['ID', 'Nama', 'IP', 'Status', 'Versi agent', 'OS', 'Keep-alive terakhir', 'Rekonsiliasi CMDB'] as $heading)
                             <th scope="col" class="p-2 font-semibold">{{ $heading }}</th>
                         @endforeach
                     </tr></thead>
@@ -46,6 +46,27 @@
                                 <td class="p-2">{{ $agent['version'] ?? '—' }}</td>
                                 <td class="p-2">{{ $agent['os'] ?? '—' }} {{ $agent['os_version'] }}</td>
                                 <td class="p-2">{{ $agent['last_keep_alive'] ?? '—' }}</td>
+                                <td class="p-2">
+                                    @php($mapping = $agent['cmdb'] ?? null)
+                                    @if ($mapping === null)
+                                        Periksa ulang inventaris
+                                    @else
+                                        <x-filament::badge :color="match ($mapping['status']) {
+                                            'candidate' => 'success',
+                                            'name_candidate', 'ambiguous', 'unmapped' => 'warning',
+                                            'conflict' => 'danger',
+                                            default => 'gray',
+                                        }">
+                                            {{ \App\Support\WazuhAgentInventory::LABELS[$mapping['status']] }}
+                                        </x-filament::badge>
+                                        @if ($mapping['device_id'] !== null)
+                                            <div>{{ $mapping['device_name'] }} (#{{ $mapping['device_id'] }})</div>
+                                        @endif
+                                        @if ($mapping['ip_matches'] !== null)
+                                            <div class="text-xs text-gray-500">IP: {{ $mapping['ip_matches'] }} · Nama: {{ $mapping['name_matches'] }}</div>
+                                        @endif
+                                    @endif
+                                </td>
                             </tr>
                         @endforeach
                     </tbody>
