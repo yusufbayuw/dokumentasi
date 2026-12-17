@@ -4,12 +4,15 @@ namespace App\Filament\Pages;
 
 use App\Models\Device;
 use App\Services\CctvFleetService;
+use App\Services\CctvIsapi;
 use App\Services\CctvSettings;
 use App\Services\DeviceHealthService;
 use App\Support\CctvDevice;
 use App\Support\CctvHealth;
 use App\Support\CctvRecorderHealth;
 use App\Support\CctvRecorderInventory;
+use App\Support\CctvProtocolException;
+use App\Support\CctvRecordingAudit;
 use App\Support\MenuXlsx;
 use Filament\Actions\Action;
 use Filament\Forms\Components as F;
@@ -21,6 +24,7 @@ use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 
 class NvrCenter extends Page implements HasTable
 {
@@ -30,6 +34,9 @@ class NvrCenter extends Page implements HasTable
     protected static ?string $title = 'NVR Center';
     protected static ?string $slug = 'cctv/nvr';
     protected static string $view = 'filament.pages.cctv-nvr';
+
+    #[Locked]
+    public ?array $recordingAudit = null;
 
     public static function canAccess(): bool
     {
@@ -138,6 +145,25 @@ class NvrCenter extends Page implements HasTable
                                 ]);
                             }),
                     ])->modalSubmitAction(false)->modalCancelActionLabel('Tutup')->modalWidth('7xl'),
+                Tables\Actions\Action::make('recordingAudit')->label('Audit rekaman')->icon('heroicon-o-film')
+                    ->visible(fn (Device $record) => CctvRecorderHealth::mainStreamOptions($record) !== [])
+                    ->modalHeading(fn (Device $record) => 'Audit indeks rekaman — '.$record->nama)
+                    ->modalDescription('Cari metadata rekaman satu kanal. Maksimum tiga halaman; hasil tidak lengkap tidak dinilai sebagai celah. Tidak mengambil video atau mengubah NVR.')
+                    ->form([
+                        F\Select::make('track')->label('Kanal kamera (main stream)')->searchable()
+                            ->options(fn (Device $record) => CctvRecorderHealth::mainStreamOptions($record))->required(),
+                        F\Select::make('days')->label('Jendela pencarian')->options([1=>'24 jam terakhir',7=>'7 hari terakhir',30=>'30 hari terakhir'])
+                            ->default(1)->required(),
+                    ])->modalSubmitActionLabel('Cari indeks')->action(function (Device $record,array $data): void {
+                        $this->recordingAudit = null;
+                        try {
+                            $this->recordingAudit = app(CctvIsapi::class)->recorderRecordingAudit($record,auth()->user(),(int)$data['track'],(int)$data['days']);
+                            Notification::make()->title('Hasil audit rekaman tersedia')->body('Lihat hasil di atas tabel NVR.')
+                                ->color($this->recordingAudit['status'] === 'complete' ? 'info' : 'warning')->send();
+                        } catch (CctvProtocolException $e) {
+                            Notification::make()->title('Audit rekaman tidak dapat dinilai')->body($e->getMessage())->warning()->send();
+                        }
+                    }),
                 Tables\Actions\Action::make('details')->label('Detail')->icon('heroicon-o-eye')
                     ->modalHeading(fn (Device $record)=>'NVR — '.$record->nama)
                     ->modalContent(function (Device $record) {
@@ -160,6 +186,33 @@ class NvrCenter extends Page implements HasTable
             ])->defaultSort('nama')->paginated([10,25,50])
             ->emptyStateHeading('Belum ada NVR/DVR dalam inventaris')
             ->emptyStateDescription('Gunakan tipe perangkat dengan kode atau nama NVR, DVR, atau XVR. Konfigurasikan akun ISAPI secara manual.');
+    }
+
+    public function clearRecordingAudit(): void
+    {
+        abort_unless(static::canAccess(),403);
+        $this->recordingAudit = null;
+    }
+
+    public function exportRecordingAudit()
+    {
+        abort_unless(static::canAccess(),403);
+        $audit = $this->recordingAudit;
+        abort_unless($audit && $audit['actor_id'] === auth()->id(),404);
+        $device = Device::findOrFail($audit['device_id']);
+        CctvDevice::authorizeRecorder($device,auth()->user());
+        abort_unless($device->cctvProfile?->revision === $audit['revision'],409);
+        $rows = [['Status indeks',$audit['status']],['NVR',$audit['device_name']],['Kanal',$audit['channel']],
+            ['Track',$audit['track']],['Mulai UTC',$audit['window_start']],['Sampai UTC',$audit['window_end']],
+            ['Rekaman tertua teramati UTC',$audit['first']],['Rekaman terbaru teramati UTC',$audit['last']],
+            ['Umur bukti tertua (hari, dalam jendela)',$audit['age_days']],
+            ['Cakupan indeks (%) — batas bawah jika parsial',$audit['coverage']],
+            ['Jumlah celah >= '.CctvRecordingAudit::GAP_SECONDS.' detik',$audit['gap_count']],
+            ['Catatan','Metadata indeks, bukan uji playback; celah belum tentu kegagalan (jadwal/motion). Retensi aktual tidak diverifikasi.']];
+        foreach ($audit['gaps'] as $gap) {
+            $rows[] = ['Celah indeks',$gap['seconds'],$gap['start'],$gap['end']];
+        }
+        return MenuXlsx::downloadRows('nvr-audit-rekaman-'.$device->id,['Parameter','Nilai / detik','Mulai UTC','Sampai UTC'],$rows);
     }
 
     private static function gb(?float $mb): ?string
