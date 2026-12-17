@@ -22,6 +22,8 @@ use App\Support\CctvGroups;
 use App\Support\CctvHealth;
 use App\Support\CctvRecorderHealth;
 use App\Support\CctvRecorderInventory;
+use App\Support\CctvRecordingAudit;
+use App\Support\CctvProtocolException;
 use Filament\Facades\Filament;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -170,6 +172,229 @@ class CctvOperationsTest extends TestCase
                 $this->assertSame(403,$e->getStatusCode());
             }
         }
+    }
+
+    private function recordingFixture(int $suffix = 70): Device
+    {
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-17T00:00:00Z'));
+        return $this->camera($suffix,true,['summary'=>['recorder'=>[
+            'inventory'=>[['id'=>1,'name'=>'Lab','ip'=>'192.168.42.1']],
+            'streams'=>[101,201],
+        ]]]);
+    }
+
+    private function searchResponse(string $id,string $status,array $intervals,int $track=101): string
+    {
+        $matches = '';
+        foreach ($intervals as [$a,$b]) {
+            $matches .= '<searchMatchItem><trackID>'.$track.'</trackID><timeSpan><startTime>'.$a.'</startTime><endTime>'.$b.'</endTime></timeSpan>'
+                .'<mediaSegmentDescriptor><contentType>video</contentType><playbackURI>rtsp://synthetic:secret@192.0.2.1/video</playbackURI></mediaSegmentDescriptor></searchMatchItem>';
+        }
+        return '<?xml version="1.0"?><CMSearchResult xmlns="http://www.isapi.org/ver20/XMLSchema"><searchID>'.$id.'</searchID>'
+            .'<responseStatus>'.($status==='NO MATCHES'?'false':'true').'</responseStatus><responseStatusStrg>'.$status.'</responseStatusStrg>'
+            .'<numOfMatches>'.count($intervals).'</numOfMatches><matchList>'.$matches.'</matchList></CMSearchResult>';
+    }
+
+    private function searchId($request): string
+    {
+        $this->assertSame('POST',$request->method());
+        $this->assertStringContainsString('/ISAPI/ContentMgmt/search',$request->url());
+        $this->assertMatchesRegularExpression('~<trackID>101</trackID>~',$request->body());
+        $this->assertStringContainsString('<maxResults>100</maxResults>',$request->body());
+        preg_match('~<searchID>([0-9a-f-]+)</searchID>~',$request->body(),$matches);
+        $this->assertNotEmpty($matches[1] ?? null);
+        return $matches[1];
+    }
+
+    public function test_recording_audit_merges_index_intervals_and_reports_gaps_without_reading_video(): void
+    {
+        $d = $this->recordingFixture();
+        $before = $d->cctvProfile->getAttributes();
+        $queries = [];
+        Http::fake(['http://192.168.42.70/ISAPI/ContentMgmt/search'=>function ($request) use (&$queries) {
+            $id = $this->searchId($request);
+            $queries[] = $id;
+            $this->assertStringContainsString('<startTime>2026-12-16T00:00:00Z</startTime>',$request->body());
+            $this->assertStringContainsString('<endTime>2026-12-17T00:00:00Z</endTime>',$request->body());
+            if (count($queries)===1) {
+                $this->assertStringContainsString('<searchResultPostion>0</searchResultPostion>',$request->body());
+                return Http::response($this->searchResponse(strtoupper($id),'MORE',[
+                    ['2026-12-15T23:30:00Z','2026-12-16T01:00:00Z'],
+                    ['2026-12-16T00:30:00Z','2026-12-16T02:00:00Z'],
+                ]));
+            }
+            $this->assertStringContainsString('<searchResultPostion>2</searchResultPostion>',$request->body());
+            return Http::response($this->searchResponse($id,'OK',[
+                ['2026-12-16T10:00:00+07:00','2026-12-16T23:00:00Z'],
+            ]));
+        }]);
+        $audit = app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+        $this->assertSame('complete',$audit['status']);
+        $this->assertSame(79200,$audit['covered_seconds']);
+        $this->assertSame(91.67,$audit['coverage']);
+        $this->assertSame(1.0,$audit['age_days']);
+        $this->assertSame('2026-12-16T00:00:00Z',$audit['first']);
+        $this->assertSame('2026-12-16T23:00:00Z',$audit['last']);
+        $this->assertSame(2,$audit['gap_count']);
+        $this->assertSame([3600,3600],array_column($audit['gaps'],'seconds'));
+        $this->assertSame($queries[0],$queries[1]);
+        $this->assertStringNotContainsString('rtsp',json_encode($audit));
+        $this->assertStringNotContainsString('secret',json_encode($audit));
+        $this->assertSame($before,$d->fresh()->cctvProfile->getAttributes());
+        $this->assertDatabaseHas('activity_logs',['action'=>'cctv.nvr_recording_audit','subject_id'=>$d->id]);
+        Http::assertSentCount(2);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_recording_audit_empty_index_is_explicit_and_report_can_be_exported(): void
+    {
+        $d = $this->recordingFixture(71);
+        Http::fake(['http://192.168.42.71/ISAPI/ContentMgmt/search'=>fn ($request)=>Http::response($this->searchResponse($this->searchId($request),'NO MATCHES',[]))]);
+        $page = Livewire::test(NvrCenter::class)
+            ->callTableAction('recordingAudit',$d,['track'=>101,'days'=>1])
+            ->assertHasNoTableActionErrors()
+            ->assertSet('recordingAudit.status','empty')
+            ->assertSet('recordingAudit.gap_count',1)
+            ->assertSet('recordingAudit.covered_seconds',0)
+            ->assertSee('Tidak ada hasil indeks')
+            ->assertSee('86400 detik');
+        $page->call('exportRecordingAudit')->assertFileDownloaded('nvr-audit-rekaman-'.$d->id.'.xlsx');
+        $page->call('clearRecordingAudit')->assertSet('recordingAudit',null);
+        Http::assertSentCount(1);
+    }
+
+    public function test_recording_audit_never_assigns_gaps_to_partial_or_repeated_pages(): void
+    {
+        $d = $this->recordingFixture(72);
+        $repeated = false;
+        $calls = 0;
+        Http::fake(['http://192.168.42.72/ISAPI/ContentMgmt/search'=>function ($request) use (&$repeated,&$calls) {
+            $id = $this->searchId($request);
+            $hour = $repeated ? 1 : ++$calls;
+            return Http::response($this->searchResponse($id,'MORE',[
+                [sprintf('2026-12-16T%02d:00:00Z',$hour),sprintf('2026-12-16T%02d:30:00Z',$hour)],
+            ]));
+        }]);
+        $partial = app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+        $this->assertSame('partial',$partial['status']);
+        $this->assertSame(5400,$partial['covered_seconds']);
+        $this->assertNull($partial['gap_count']);
+        $this->assertSame([],$partial['gaps']);
+        Http::assertSentCount(CctvRecordingAudit::MAX_PAGES);
+
+        $repeated = true;
+        $partial = app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+        $this->assertSame('partial',$partial['status']);
+        $this->assertSame(1800,$partial['covered_seconds']);
+        $this->assertNull($partial['gap_count']);
+        Http::assertSentCount(CctvRecordingAudit::MAX_PAGES+2);
+    }
+
+    public function test_recording_audit_rejects_invalid_index_and_http_failure_instead_of_reporting_empty(): void
+    {
+        $d = $this->recordingFixture(73);
+        $mode = '';
+        Http::fake(['http://192.168.42.73/ISAPI/ContentMgmt/search'=>function ($request) use (&$mode) {
+            $id = $this->searchId($request);
+            $valid = $this->searchResponse($id,'OK',[['2026-12-16T01:00:00Z','2026-12-16T02:00:00Z']]);
+            return match ($mode) {
+                'id'=>Http::response(str_replace($id,'wrong-id',$valid)),
+                'track'=>Http::response(str_replace('<trackID>101','<trackID>201',$valid)),
+                'bad-time'=>Http::response(str_replace('2026-12-16T01:00:00Z','2026-02-30T01:00:00Z',$valid)),
+                'no-zone'=>Http::response(str_replace('2026-12-16T01:00:00Z','2026-12-16T01:00:00',$valid)),
+                'count'=>Http::response(str_replace('<numOfMatches>1','<numOfMatches>2',$valid)),
+                'media'=>Http::response(str_replace('<contentType>video','<contentType>picture',$valid)),
+                'dtd'=>Http::response('<!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><x>&e;</x>'),
+                'denied'=>Http::response('',403),
+                default=>Http::response('',404),
+            };
+        }]);
+        foreach (['id','track','bad-time','no-zone','count','media','dtd','denied','unsupported'] as $mode) {
+            try {
+                app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+                $this->fail('Invalid or denied search must not be reported as an empty index: '.$mode);
+            } catch (CctvProtocolException $e) {
+                $this->assertStringNotContainsString('synthetic:secret',$e->getMessage());
+            }
+        }
+        Http::assertSentCount(9);
+        $this->assertDatabaseMissing('activity_logs',['action'=>'cctv.nvr_recording_audit','subject_id'=>$d->id]);
+    }
+
+    public function test_recording_audit_checks_actor_track_freshness_and_revision_before_network_access(): void
+    {
+        $d = $this->recordingFixture(74);
+        $other = User::create(['name'=>'Operator QA','username'=>'recording-operator-qa','is_active'=>true]);
+        Http::fake();
+        foreach ([[$other,101,1,403],[$this->admin,301,1,422],[$this->admin,101,31,422]] as [$actor,$track,$days,$status]) {
+            try {
+                app(CctvIsapi::class)->recorderRecordingAudit($d,$actor,$track,$days);
+                $this->fail('Unauthorized recording search.');
+            } catch (HttpException $e) {
+                $this->assertSame($status,$e->getStatusCode());
+            }
+        }
+        $d->cctvProfile()->update(['checked_at'=>now()->subHours(5)]);
+        try {
+            app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+            $this->fail('Stale recording search.');
+        } catch (HttpException $e) {
+            $this->assertSame(422,$e->getStatusCode());
+        }
+        Http::assertNothingSent();
+        Livewire::test(NvrCenter::class)->assertTableActionHidden('recordingAudit',$d->fresh());
+    }
+
+    public function test_recording_audit_rejects_concurrency_unapproved_address_and_untrusted_clock(): void
+    {
+        $d = $this->recordingFixture(76);
+        Http::fake();
+        $lock = Cache::lock('cctv:nvr-recording-search:'.$d->id,30);
+        $this->assertTrue($lock->get());
+        try {
+            app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+            $this->fail('Concurrent recording query.');
+        } catch (CctvProtocolException $e) {
+            $this->assertStringContainsString('sedang berjalan',$e->getMessage());
+        } finally {
+            $lock->release();
+        }
+        DB::table('ip_addresses')->where('id',$d->ip_address_id)->update(['nama'=>'192.0.2.10']);
+        try {
+            app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+            $this->fail('Unapproved NVR address.');
+        } catch (CctvProtocolException $e) {
+            $this->assertStringContainsString('subnet',$e->getMessage());
+        }
+        DB::table('ip_addresses')->where('id',$d->ip_address_id)->update(['nama'=>'192.168.42.76']);
+        $clock = Mockery::mock(ServerClockHealth::class);
+        $clock->shouldReceive('status')->andReturn(['synchronized'=>false,'message'=>'Synthetic']);
+        $this->app->instance(ServerClockHealth::class,$clock);
+        try {
+            app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+            $this->fail('Untrusted server clock.');
+        } catch (CctvProtocolException $e) {
+            $this->assertStringContainsString('Jam server',$e->getMessage());
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_recording_audit_stops_when_profile_changes_during_query(): void
+    {
+        $d = $this->recordingFixture(75);
+        Http::fake(['http://192.168.42.75/ISAPI/ContentMgmt/search'=>function ($request) use ($d) {
+            $d->cctvProfile()->update(['revision'=>(string)Str::uuid()]);
+            return Http::response($this->searchResponse($this->searchId($request),'MORE',[
+                ['2026-12-16T01:00:00Z','2026-12-16T02:00:00Z'],
+            ]));
+        }]);
+        try {
+            app(CctvIsapi::class)->recorderRecordingAudit($d,$this->admin,101,1);
+            $this->fail('Profile changed during query.');
+        } catch (CctvProtocolException $e) {
+            $this->assertStringContainsString('berubah',$e->getMessage());
+        }
+        Http::assertSentCount(1);
     }
 
     private function fleet(): CctvFleetService

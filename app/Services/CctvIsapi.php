@@ -7,10 +7,14 @@ use App\Models\User;
 use App\Models\CctvProfile;
 use App\Support\CctvDevice;
 use App\Support\CctvProtocolException;
+use App\Support\CctvRecorderHealth;
+use App\Support\CctvRecordingAudit;
 use DOMDocument;
 use DOMElement;
 use DOMXPath;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Validator;
 use Throwable;
 
@@ -293,6 +297,90 @@ final class CctvIsapi
             && CctvDevice::inventoryAddress($fresh) === $ip
             && array_key_exists($stream, \App\Support\CctvRecorderHealth::snapshotOptions($fresh)),404);
         return $body;
+    }
+
+    /** Explicit administrator search. POST is the fixed ISAPI metadata search, not a configuration write. */
+    public function recorderRecordingAudit(Device $device, User $actor, int $track, int $days): array
+    {
+        CctvDevice::authorizeRecorder($device,$actor);
+        abort_unless(in_array($days,CctvRecordingAudit::DAYS,true),422);
+        $device = $device->fresh();
+        abort_unless($device && CctvDevice::canManageRecorder($device,$actor->fresh()),403);
+        abort_unless(\App\Support\CctvHealth::isapi($device) === 'connected',422);
+        $p = CctvDevice::profile($device);
+        $device->setRelation('cctvProfile',$p);
+        $options = CctvRecorderHealth::mainStreamOptions($device);
+        abort_unless(array_key_exists($track,$options),422);
+        $ip = CctvDevice::inventoryAddress($device);
+        if (! CctvDevice::allowsAddress($ip)) {
+            throw new CctvProtocolException('IP NVR di luar subnet yang diizinkan.');
+        }
+        if (! app(ServerClockHealth::class)->status()['synchronized']) {
+            throw new CctvProtocolException('Jam server belum terverifikasi tersinkronisasi.');
+        }
+        $lock = Cache::lock('cctv:nvr-recording-search:'.$device->id,30);
+        if (! $lock->get()) {
+            throw new CctvProtocolException('Audit rekaman NVR sedang berjalan. Coba kembali nanti.');
+        }
+        try {
+            $end = now()->timestamp;
+            $start = $end-$days*86400;
+            $id = (string) Str::uuid();
+            $intervals = [];
+            $seen = [];
+            $position = 0;
+            $complete = false;
+            for ($page = 0; $page < CctvRecordingAudit::MAX_PAGES; $page++) {
+                $fresh = $this->recordingTarget($device,$actor,$p,$ip,$track);
+                $xml = CctvRecordingAudit::query($id,$track,$start,$end,$position);
+                $result = CctvRecordingAudit::page(
+                    $this->parse($this->request($fresh,$p,'POST','/ISAPI/ContentMgmt/search',$xml)),
+                    $id,$track,$start,$end,$position
+                );
+                $repeated = false;
+                foreach ($result['intervals'] as $interval) {
+                    $key = implode(':',$interval);
+                    if (isset($seen[$key])) {
+                        $repeated = true;
+                    }
+                }
+                if ($position > 0 && ($repeated || $result['empty'])) {
+                    // Firmware may ignore pagination or its index may have changed.
+                    break;
+                }
+                foreach ($result['intervals'] as $interval) {
+                    $seen[implode(':',$interval)] = true;
+                    $intervals[] = $interval;
+                }
+                $position += count($result['intervals']);
+                if (! $result['more']) {
+                    $complete = true;
+                    break;
+                }
+            }
+            $this->recordingTarget($device,$actor,$p,$ip,$track);
+            $audit = CctvRecordingAudit::summarize($intervals,$start,$end,$complete);
+            app(ActivityLogger::class)->log('cctv.nvr_recording_audit',$device,[],[
+                'track'=>$track,'days'=>$days,'status'=>$audit['status'],'window_end'=>$audit['window_end'],
+            ],'Pencarian indeks rekaman NVR baca-saja.',$actor->id);
+            return $audit + [
+                'device_id'=>$device->id,'device_name'=>$device->nama,'actor_id'=>$actor->id,
+                'revision'=>$p->revision,'track'=>$track,'channel'=>$options[$track],'days'=>$days,
+            ];
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function recordingTarget(Device $device, User $actor, CctvProfile $profile, string $ip, int $track): Device
+    {
+        $fresh = $device->fresh();
+        abort_unless($fresh && CctvDevice::canManageRecorder($fresh,$actor->fresh()),403);
+        if ($fresh->cctvProfile?->revision !== $profile->revision || CctvDevice::inventoryAddress($fresh) !== $ip
+            || ! array_key_exists($track,CctvRecorderHealth::mainStreamOptions($fresh))) {
+            throw new CctvProtocolException('Konfigurasi atau hasil cek NVR berubah. Periksa kembali.');
+        }
+        return $fresh;
     }
 
     private function videoPath(CctvProfile $p, string $quality): string

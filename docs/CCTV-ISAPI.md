@@ -138,6 +138,36 @@ recorder inspection time; the existing NVR health export remains unchanged.
 Neither action contacts cameras or recorders, changes CMDB, stores new credentials,
 or needs a migration, worker or scheduler.
 
+### NVR recording reliability (manual, read-only)
+
+In NVR Center choose **Audit rekaman**, an explicitly advertised main stream and
+the preceding 24 hours, 7 days or 30 days. The search uses the fixed ISAPI
+metadata endpoint POST /ISAPI/ContentMgmt/search (a query, not a device write)
+with UTC timestamps, a unique search ID and at most three pages of 100 matches.
+It uses the existing Digest, IP allowlist, TLS, timeout and XML safety controls;
+only one recording search per NVR runs concurrently. No camera IP or playback
+URI is contacted and no video, raw XML or credentials are retained. No automatic
+network scan, storage migration or worker is added.
+
+The result shows the union of overlapping indexed time spans clipped to the
+selected window, coverage, oldest and latest observed indexed times, and the
+age of the oldest observation (bounded by that window). A complete index search
+can report periods of at least 60 seconds without returned segments, including
+the window edges. Explicit NO MATCHES is distinct from malformed/unsupported
+responses. MORE at the page limit or repeated pages means partial evidence:
+coverage is a lower bound and no gap count is assigned. Denied, invalid or
+unsupported responses are not interpreted as missing footage. The current
+administrator and advertised stream/profile revision are revalidated before each
+query and before showing the result. Reports are transient, with XLSX export
+and an activity log entry; existing periodic health checks remain unchanged.
+
+Index completeness does not verify playback, actual retention, clock accuracy or
+whether a gap is abnormal (motion/schedule may explain it). Use a trusted server
+clock, confirm NVR time and validate the exact firmware on an authorized device.
+Protocol reference: Hikvision, How to search and download the video file via
+ISAPI, Content Management Search service:
+https://www.hikvisioneurope.com/eu/portal/portal/Technology%20Partner%20Program/03-How%20to/How%20to%20search%20and%20download%20the%20video%20file%20from%20NVR%20via%20ISAPI.pdf .
+
 ## Diagnostics
 
 - ISAPI timeout: verify server routing/VLAN, port, camera ISAPI service, Digest auth.

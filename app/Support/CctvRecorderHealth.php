@@ -194,6 +194,11 @@ final class CctvRecorderHealth
 
     public static function snapshotOptions(Device $device): array
     {
+        return self::mainStreamOptions($device);
+    }
+
+    public static function mainStreamOptions(Device $device): array
+    {
         if (CctvHealth::isapi($device) !== 'connected') {
             return [];
         }
