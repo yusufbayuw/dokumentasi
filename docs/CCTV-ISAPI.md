@@ -107,7 +107,7 @@ channel inventory and advertised IP streaming channels. Only numeric IDs, channe
 name and valid reported IPv4 are retained; credentials, URLs, raw XML and other
 fields are ignored. Channel details combine matching numeric IDs from inventory,
 online and recording observations; unknown values remain unknown. The reported
-camera IP is not contacted, automatically registered or assumed to match CMDB.
+camera IP is not contacted, automatically registered or assumed to identify a CMDB device.
 
 After a successful fresh inspection, **Snapshot kanal** shows explicitly advertised
 main streams from the recorder's StreamingProxy channel list. Select a channel to
@@ -121,6 +121,22 @@ not a fallback to an arbitrary channel or direct camera request.
 Protocol reference: Hikvision third-party integration webinar, Common ISAPI URL
 (NVR IP-channel capture), https://www.hikvision.com/content/dam/hikvision/vn/webinar/Thang3_Hikvision_Tich_Hop_He_Thong_Overview-of-3rd-Party-Integration.pdf .
 Verify the exact model/firmware on an authorized physical NVR before relying on snapshot support.
+
+### NVR channel inventory reconciliation
+
+In NVR Center > Detail, a fresh successful inspection is compared with the current
+CMDB IPv4 assignments (legacy device IP and all interfaces). One matching camera
+is only an IP-based candidate, not confirmed identity. Unassigned IPs, repeated
+IPs within the same recorder, multiple assigned devices, non-camera devices and
+missing IPs are shown separately. The same device assigned through legacy and
+interface records is counted once. An internal PoE network or overlapping subnets
+can reuse an IP, so validate the physical camera before editing inventory.
+Failed, disabled or stale recorder observations are not reconciled.
+
+**Ekspor kanal XLSX** downloads the fresh channel IP reconciliation with the
+recorder inspection time; the existing NVR health export remains unchanged.
+Neither action contacts cameras or recorders, changes CMDB, stores new credentials,
+or needs a migration, worker or scheduler.
 
 ## Diagnostics
 

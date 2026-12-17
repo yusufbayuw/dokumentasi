@@ -21,17 +21,35 @@
         @endforelse
     </x-filament::section>
     <x-filament::section heading="Kanal kamera dan rekaman">
-        @php($channels = \App\Support\CctvRecorderHealth::channelDetails($device))
+        @php($channels = $reconciliation['rows'])
         @if ($channels)
+            @if ($reconciliation['fresh'])
+                <div class="mb-3 flex flex-wrap gap-2">
+                    @foreach ($reconciliation['counts'] as $status => $count)
+                        @if ($count)
+                            <x-filament::badge :color="match($status) {'candidate'=>'info','unknown'=>'gray',default=>'warning'}">{{ \App\Support\CctvRecorderInventory::LABELS[$status] }}: {{ $count }}</x-filament::badge>
+                        @endif
+                    @endforeach
+                </div>
+            @endif
             <div class="overflow-x-auto">
                 <table class="w-full text-sm text-left">
-                    <thead><tr class="border-b"><th class="p-2">Kanal</th><th class="p-2">Nama kamera</th><th class="p-2">IP dilaporkan NVR</th><th class="p-2">Koneksi</th><th class="p-2">Rekaman</th><th class="p-2">Exception</th><th class="p-2">Snapshot</th></tr></thead>
+                    <thead><tr class="border-b"><th class="p-2">Kanal</th><th class="p-2">Nama kamera</th><th class="p-2">IP dilaporkan NVR</th><th class="p-2">Rekonsiliasi CMDB</th><th class="p-2">Koneksi</th><th class="p-2">Rekaman</th><th class="p-2">Exception</th><th class="p-2">Snapshot</th></tr></thead>
                     <tbody>
                     @foreach ($channels as $channel)
                         <tr class="border-b">
                             <td class="p-2">{{ $channel['id'] }}</td>
                             <td class="p-2">{{ $channel['name'] ?? '—' }}</td>
                             <td class="p-2">{{ $channel['ip'] ?? '—' }}</td>
+                            <td class="p-2">
+                                <x-filament::badge :color="match($channel['inventory_status']) {'candidate'=>'info','unknown','stale'=>'gray',default=>'warning'}">{{ \App\Support\CctvRecorderInventory::LABELS[$channel['inventory_status']] }}</x-filament::badge>
+                                @if ($channel['inventory_name'] !== null)
+                                    <p class="mt-1">{{ $channel['inventory_name'] }}</p>
+                                @endif
+                                @if ($channel['inventory_status'] === 'ambiguous')
+                                    <p class="mt-1">{{ $channel['inventory_count'] }} perangkat</p>
+                                @endif
+                            </td>
                             <td class="p-2">
                                 <x-filament::badge :color="match($channel['online']) {true=>'success',false=>'danger',default=>'gray'}">{{ match($channel['online']) {true=>'Online',false=>'Offline',default=>'Belum diketahui'} }}</x-filament::badge>
                             </td>
@@ -46,6 +64,6 @@
         @else
             <p class="text-sm text-gray-500">Data kanal belum tersedia atau tidak didukung firmware.</p>
         @endif
-        <p class="mt-2 text-xs text-gray-500">IP merupakan observasi NVR, bukan assignment inventaris. Nomor kanal dicocokkan sesuai ID yang dilaporkan. Tidak merekam saat dicek belum tentu gangguan (jadwal/motion). Pemeriksaan ini bukan audit kelengkapan footage.</p>
+        <p class="mt-2 text-xs text-gray-500">Rekonsiliasi hanya membandingkan IP yang dilaporkan NVR dengan assignment CMDB saat ini. IP yang sama belum membuktikan identitas kamera (misalnya jaringan PoE internal atau subnet tumpang tindih). Tidak ada perubahan inventaris. Nomor kanal dicocokkan sesuai ID yang dilaporkan. Tidak merekam saat dicek belum tentu gangguan (jadwal/motion). Pemeriksaan ini bukan audit kelengkapan footage.</p>
     </x-filament::section>
 </div>

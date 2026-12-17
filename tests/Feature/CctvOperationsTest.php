@@ -21,6 +21,7 @@ use App\Support\CctvDevice;
 use App\Support\CctvGroups;
 use App\Support\CctvHealth;
 use App\Support\CctvRecorderHealth;
+use App\Support\CctvRecorderInventory;
 use Filament\Facades\Filament;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -84,6 +85,91 @@ class CctvOperationsTest extends TestCase
         $credential->secret='synthetic-password';
         $credential->save();
         return $d->fresh();
+    }
+
+    public function test_nvr_channel_inventory_reconciles_fresh_ipv4_without_mutating_inventory(): void
+    {
+        $legacy = $this->camera(50);
+        $interfaceOnly = $this->camera(51,false,[],['ip_address_id'=>null]);
+        $shared = $this->camera(52);
+        $otherRecorder = $this->camera(53,true);
+        $ip51 = DB::table('ip_addresses')->where('nama','192.168.42.51')->value('id');
+        DB::table('device_interfaces')->insert([
+            ['device_id'=>$legacy->id,'ip_address_id'=>$legacy->ip_address_id,'name'=>'eth0','is_management'=>true],
+            ['device_id'=>$interfaceOnly->id,'ip_address_id'=>$ip51,'name'=>'eth0','is_management'=>false],
+            ['device_id'=>$interfaceOnly->id,'ip_address_id'=>$shared->ip_address_id,'name'=>'eth1','is_management'=>false],
+        ]);
+        $inventory = [
+            ['id'=>1,'name'=>'Lobby','ip'=>'192.168.42.50'],
+            ['id'=>2,'name'=>'Hall','ip'=>'192.168.42.51'],
+            ['id'=>3,'name'=>'Shared','ip'=>'192.168.42.52'],
+            ['id'=>4,'name'=>'Recorder','ip'=>'192.168.42.53'],
+            ['id'=>5,'name'=>'Unmapped','ip'=>'192.168.42.250'],
+            ['id'=>6,'name'=>'Duplicate A','ip'=>'192.168.42.50'],
+            ['id'=>7,'name'=>'Duplicate B','ip'=>'192.168.42.50'],
+            ['id'=>8,'name'=>'No IP','ip'=>null],
+        ];
+        // Use a different assigned IP for the unique legacy + interface test.
+        $extra = $this->camera(54);
+        DB::table('device_interfaces')->insert(['device_id'=>$extra->id,'ip_address_id'=>$extra->ip_address_id,'name'=>'eth0','is_management'=>true]);
+        $inventory[0]['ip'] = '192.168.42.54';
+        $d = $this->camera(55,true,['summary'=>['recorder'=>['inventory'=>$inventory,'channels'=>[['id'=>9,'online'=>true]]]]]);
+        $before = [];
+        foreach (['devices','device_interfaces','ip_addresses'] as $table) {
+            $before[$table] = DB::table($table)->orderBy('id')->get()->toArray();
+        }
+        Http::fake();
+
+        $audit = CctvRecorderInventory::compare($d,$this->admin);
+        $this->assertTrue($audit['fresh']);
+        $rows = collect($audit['rows'])->keyBy('id');
+        $this->assertSame(['candidate','candidate','ambiguous','other','unmapped','duplicate','duplicate','unknown','unknown'],
+            $rows->pluck('inventory_status')->values()->all());
+        $this->assertSame('Camera 54',$rows[1]['inventory_name']);
+        $this->assertSame(1,$rows[1]['inventory_count']);
+        $this->assertSame('Camera 51',$rows[2]['inventory_name']);
+        $this->assertSame(2,$rows[3]['inventory_count']);
+        $this->assertNull($rows[3]['inventory_name']);
+        $this->assertSame($otherRecorder->nama,$rows[4]['inventory_name']);
+        $this->assertNull($rows[6]['inventory_name']);
+        $this->assertSame(2,$audit['counts']['duplicate']);
+        $this->assertSame(2,$audit['counts']['unknown']);
+
+        Livewire::test(NvrCenter::class)->mountTableAction('details',$d)
+            ->assertSee('Kandidat kamera (IP)')->assertSee('IP berulang di NVR ini')->assertSee('Camera 54');
+        Livewire::test(NvrCenter::class)->callTableAction('exportChannels',$d)
+            ->assertFileDownloaded('nvr-kanal-'.$d->id.'.xlsx');
+
+        foreach ($before as $table=>$records) {
+            $this->assertEquals($records,DB::table($table)->orderBy('id')->get()->toArray());
+        }
+        Http::assertNothingSent();
+
+        foreach ([['checked_at'=>now()->subHours(5)],['checked_at'=>now(),'state'=>'failed'],['state'=>'connected','enabled'=>false]] as $changes) {
+            $d->cctvProfile()->update($changes);
+            $stale = CctvRecorderInventory::compare($d->fresh(),$this->admin);
+            $this->assertFalse($stale['fresh']);
+            $this->assertSame(9,$stale['counts']['stale']);
+            $this->assertNull($stale['rows'][0]['inventory_name']);
+            $this->assertNull($stale['rows'][0]['inventory_count']);
+        }
+        Livewire::test(NvrCenter::class)->assertTableActionHidden('exportChannels',$d->fresh());
+        Http::assertNothingSent();
+    }
+
+    public function test_nvr_inventory_reconciliation_rejects_unauthorized_actor_and_non_recorder(): void
+    {
+        $recorder = $this->camera(56,true);
+        $camera = $this->camera(57);
+        $operator = User::create(['name'=>'Operator QA','username'=>'operator-inventory-qa','is_active'=>true]);
+        foreach ([[$recorder,$operator],[$camera,$this->admin],[$recorder,null]] as [$device,$actor]) {
+            try {
+                CctvRecorderInventory::compare($device,$actor);
+                $this->fail('Reconciliation should reject access.');
+            } catch (HttpException $e) {
+                $this->assertSame(403,$e->getStatusCode());
+            }
+        }
     }
 
     private function fleet(): CctvFleetService
