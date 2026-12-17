@@ -36,3 +36,23 @@ Setiap halaman inventaris yang berhasil dibaca dicocokkan secara read-only denga
 Kandidat unik IP menunjukkan satu perangkat pemilik IP; kandidat nama saja hanya petunjuk lemah. Ambigu berarti lebih dari satu perangkat sesuai dengan salah satu bukti; konflik berarti kedua bukti mengarah ke himpunan perangkat berbeda tanpa irisan. Tidak ada kandidat otomatis pada konflik/ambigu. Unmapped berarti ada bukti pencarian tetapi tidak ditemukan perangkat; unknown berarti tidak ada bukti yang dapat dipakai. Agent 000 (Manager) tidak dipetakan. Jumlah kecocokan IP dan nama ditampilkan untuk tindak lanjut.
 
 Rekonsiliasi dibatasi pada 50 agent halaman aktif dan dihitung ulang saat pemeriksaan/paginasi. Tidak ada jaminan keunikan lintas agent atau halaman, tidak ada identitas hardware yang terverifikasi, dan IP (termasuk IP pendaftaran Wazuh) atau nama dapat berubah. Tidak membuat relasi permanen, menyalin inventaris agent, mengubah status CMDB, melakukan aksi Wazuh, atau menambah scheduler/worker/dependensi. Validasi identitas oleh operator sebelum menggunakan kandidat untuk keputusan keamanan.
+
+## SOC-04 — Security Alerts (Wazuh Indexer 4.x)
+
+Menu **Infrastruktur → Security Alerts** hanya tersedia untuk super_admin aktif jika WAZUH_ENABLED=true dan WAZUH_ALERTS_ENABLED=true. Keduanya default OFF. Indexer memiliki kredensial terpisah dari Manager; koneksi Manager tidak diperlukan untuk pencarian alert, dan tidak ada pemanggilan Manager tambahan. Konfigurasi hanya melalui environment server:
+
+- WAZUH_INDEXER_URL: origin HTTPS tetap (misalnya https://indexer.example.org:9200).
+- WAZUH_INDEXER_USERNAME / WAZUH_INDEXER_PASSWORD: akun khusus read-only. Berikan role Indexer/OpenSearch dengan action group search pada index pattern wazuh-alerts-4.x-* saja; tanpa write/delete/admin, akses indeks lain, atau kredensial administrator. Uji izin minimum sesuai versi Indexer yang dipasang.
+- WAZUH_INDEXER_CA_BUNDLE: kosong memakai CA sistem atau path absolut CA tepercaya; TLS wajib. Tidak ada opsi bypass.
+
+Pencarian manual POST pada endpoint _search tetap (operasi baca), dengan filter timestamp UTC 1 jam, 24 jam (default) atau 7 hari, severity, agent ID dan rule ID exact. Tidak menerima DSL, endpoint atau pola indeks dari pengguna. Memuat maksimum 50 hit terbaru; hitungan dibatasi oleh track_total_hits 10000 dan diberi penanda minimum jika relation gte. Persempit filter untuk meninjau alert lain. Tidak ada paging snapshot stabil atau klaim seluruh histori sudah dibaca. Status indeks tidak ada, akses ditolak, pencarian timeout/gagal, respons parsial atau rusak berbeda dari hasil kosong yang berhasil. Hasil kosong bukan jaminan keamanan.
+
+Klasifikasi lokal Dokumentasi berdasarkan rule.level: Low 0–5, Medium 6–9, High 10–13, Critical 14–16. Level asli ditampilkan; level kosong/tidak valid menjadi Unknown (terlihat pada Semua). Ini kelompok prioritas UI, bukan klasifikasi resmi tambahan Wazuh atau konfirmasi serangan. Hanya metadata waktu, rule ID/level/deskripsi dan agent ID/nama/IP diambil; deskripsi aturan dapat mengandung data sensitif sehingga akses tetap dibatasi. Tidak menyimpan token, alert/raw log, histori lokal, database baru, polling, worker atau tindakan remediation. Metadata hasil tampil sementara pada halaman operator; tidak ada ekspor.
+
+Rekonsiliasi memakai logika SOC-03 berdasarkan metadata agent pada saat alert (bukan IP sumber penyerang) dan CMDB saat pemeriksaan. Agent tanpa ID valid tidak dipetakan; ID 000 adalah Manager. Kandidat/konflik/ambigu bukan bukti identitas historis. Transport TLS dan batas respons 512 KiB digunakan bersama Manager; tanpa proxy atau redirect, timeout koneksi 3 detik, request 6 detik, pencarian Indexer 4 detik. Validasi menggunakan HTTP fake; kompatibilitas live dengan mapping Wazuh 4.x, sertifikat dan RBAC wajib diuji non-production. Data stream Wazuh 5.x tidak didukung oleh implementasi ini.
+
+Referensi:
+- https://documentation.wazuh.com/current/user-manual/indexer-api/reference.html
+- https://documentation.wazuh.com/current/user-manual/ruleset/rules/rules-classification.html
+- https://docs.opensearch.org/latest/api-reference/search-apis/search/
+- https://docs.opensearch.org/latest/security/access-control/default-action-groups/

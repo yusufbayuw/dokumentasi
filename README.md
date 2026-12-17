@@ -110,7 +110,7 @@ Koneksi `fingerprint` menggunakan tabel `jobs` existing dengan `retry_after=240`
 
 CCTV Operations Center uses the existing asynchronous default queue and scheduler. Enable optional automatic ISAPI/NVR reads and summary notifications under Administrator → Pengaturan → CCTV; no automatic device writes or streaming. See [CCTV-ISAPI.md](docs/CCTV-ISAPI.md) for eligibility, safety limits and recorder compatibility.
 
-Optional SOC Wazuh reads agent inventory from an existing Wazuh Manager API with verified TLS and least-privilege credentials, disabled by default. See [SOC-WAZUH.md](docs/SOC-WAZUH.md).
+Optional SOC Wazuh reads agent inventory from an existing Wazuh Manager API and security alerts from the Wazuh 4.x Indexer, with verified TLS, least-privilege credentials and respective feature flags disabled by default. See [SOC-WAZUH.md](docs/SOC-WAZUH.md).
 
 ## Dashboard operasional
 
